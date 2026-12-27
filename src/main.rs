@@ -1,19 +1,49 @@
 // Sin consola: en Windows, un .exe es "de consola" salvo que se indique lo contrario.
 #![windows_subsystem = "windows"]
 
+mod glass;
+mod theme;
+
 use windows::{
-    Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW},
-    core::w,
+    Win32::UI::{
+        HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
+        WindowsAndMessaging::{
+            DispatchMessageW, GetMessageW, MB_ICONERROR, MB_OK, MSG, MessageBoxW, TranslateMessage,
+        },
+    },
+    core::{HSTRING, Result, w},
 };
 
 fn main() {
-    // SAFETY: los textos son literales estáticos en UTF-16 y no pasamos ventana padre.
-    unsafe {
-        MessageBoxW(
-            None,
-            w!("Hola, slop. Rust y Windows ya se hablan."),
-            w!("Slopuify"),
-            MB_OK | MB_ICONINFORMATION,
-        );
+    if let Err(error) = run() {
+        // Sin consola no hay stderr visible: los errores se enseñan en un mensaje.
+        // SAFETY: el HSTRING vive hasta que termina la llamada.
+        unsafe {
+            MessageBoxW(
+                None,
+                &HSTRING::from(error.to_string()),
+                w!("Slopuify"),
+                MB_OK | MB_ICONERROR,
+            );
+        }
     }
+}
+
+fn run() -> Result<()> {
+    // Trabajamos en píxeles reales; si no, Windows estira la imagen y sale borrosa.
+    // SAFETY: se llama antes de crear ninguna ventana.
+    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)? };
+
+    let _glass = glass::Glass::show()?;
+
+    // El event loop. GetMessageW duerme hasta que pasa algo: en reposo no gasta CPU.
+    let mut msg = MSG::default();
+    // SAFETY: `msg` es válido durante todo el bucle.
+    unsafe {
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    Ok(())
 }
