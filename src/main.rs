@@ -3,7 +3,7 @@
 
 use std::{error::Error, path::Path};
 
-use slopuify::{glass::Glass, theme::Theme};
+use slopuify::{glass::Glass, snapshot, theme::Theme, titlebars};
 use windows::{
     Win32::UI::{
         HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
@@ -41,6 +41,10 @@ fn run() -> Result<(), Box<dyn Error>> {
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)? };
 
     let _glass = Glass::show(&theme.dock)?;
+
+    // Si hay un tema aplicado, seguimos pintando las ventanas que se abran.
+    let _watcher = titlebars::Watcher::start();
+    titlebars::set_active(snapshot::active_title_bar());
 
     // El event loop. GetMessageW duerme hasta que pasa algo: en reposo no gasta CPU.
     let mut msg = MSG::default();

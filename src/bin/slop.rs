@@ -12,8 +12,8 @@ const HELP: &str = "\
 slop: herramientas para temas de Slopuify
 
   slop validate <theme.json>   comprueba un tema y lista todos sus errores
-  slop apply <theme.json>      cambia el fondo al del tema, guardando el original
-  slop restore                 devuelve el fondo original
+  slop apply <theme.json>      aplica el tema a Windows, guardando antes lo que había
+  slop restore                 deja Windows como estaba antes del tema
   slop schema [archivo]        muestra o guarda el esquema JSON del formato
 
 Código de salida: 0 correcto, 1 tema o archivo con errores, 2 comando mal escrito.";

@@ -11,7 +11,9 @@ use std::{
 };
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+
+use crate::colors::accent_palette;
 
 pub const FORMAT_VERSION: u32 = 1;
 const DEFAULT_THEME: &str = include_str!("../themes/glassmorphislop/theme.json");
@@ -25,6 +27,8 @@ const BOTTOM_GAP: (f32, f32) = (0.0, 200.0);
 const SHADOW_BLUR: (f32, f32) = (0.0, 64.0);
 const SHADOW_OFFSET_Y: (f32, f32) = (0.0, 32.0);
 const EDGE_WIDTH: (f32, f32) = (0.0, 4.0);
+/// Mínimo de WCAG AA para texto normal.
+const MIN_CONTRAST: f32 = 4.5;
 
 /// Tema de Slopuify. Todas las medidas son píxeles lógicos, como los `px` de CSS.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -44,6 +48,40 @@ pub struct Theme {
     #[schemars(length(min = 1, max = 200))]
     #[serde(default)]
     pub wallpaper: Option<String>,
+    /// Colores del propio Windows. Opcional: sin esta parte, no se tocan.
+    #[serde(default)]
+    pub windows: Option<WindowsColors>,
+}
+
+/// Aspecto general de Windows y de las ventanas de otras apps.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WindowsColors {
+    pub mode: Mode,
+    /// Efectos translúcidos de Windows. Sin ellos, el dock pierde el cristal.
+    pub transparency: bool,
+    /// Color de botones y selecciones. En modo claro lleva texto blanco encima, así
+    /// que no puede ser muy claro; en modo oscuro lleva texto negro.
+    pub accent: Rgb,
+    pub title_bar: TitleBar,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum Mode {
+    Light,
+    Dark,
+}
+
+/// Barra de título y borde de las ventanas. Las apps que dibujan su propia barra
+/// (navegadores, editores) solo muestran el borde.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TitleBar {
+    pub background: Rgb,
+    /// Debe leerse bien sobre `background`: contraste mínimo 4.5.
+    pub text: Rgb,
+    pub border: Rgb,
 }
 
 /// Píldora de cristal en la parte inferior. El fondo desenfocado lo pone Windows.
@@ -145,6 +183,84 @@ impl JsonSchema for Rgba {
     }
 }
 
+/// Color opaco, escrito `#RRGGBB`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Rgb {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+impl Rgb {
+    pub const fn new(r: u8, g: u8, b: u8) -> Self {
+        Self { r, g, b }
+    }
+
+    /// Mezcla con otro color; 0 es este color y 1 es `other`.
+    pub fn mix(self, other: Self, amount: f32) -> Self {
+        let blend = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * amount).round() as u8;
+        Self::new(
+            blend(self.r, other.r),
+            blend(self.g, other.g),
+            blend(self.b, other.b),
+        )
+    }
+
+    /// Contraste WCAG, de 1 (iguales) a 21 (negro sobre blanco).
+    pub fn contrast(self, other: Self) -> f32 {
+        let luminance = |c: Self| {
+            let [r, g, b] = [c.r, c.g, c.b].map(|v| {
+                let v = v as f32 / 255.0;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            });
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        };
+        let (a, b) = (luminance(self), luminance(other));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+}
+
+impl TryFrom<String> for Rgb {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        let error = || format!("color no válido {text:?}: usa #RRGGBB, por ejemplo #8B7CF6");
+        let hex = text.strip_prefix('#').ok_or_else(error)?;
+        if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(error());
+        }
+        let [_, r, g, b] = u32::from_str_radix(hex, 16)
+            .map_err(|_| error())?
+            .to_be_bytes();
+        Ok(Self { r, g, b })
+    }
+}
+
+impl From<Rgb> for String {
+    fn from(c: Rgb) -> Self {
+        format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)
+    }
+}
+
+impl JsonSchema for Rgb {
+    fn schema_name() -> Cow<'static, str> {
+        "Rgb".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "string",
+            "description": "Color opaco #RRGGBB.",
+            "pattern": "^#[0-9A-Fa-f]{6}$"
+        })
+    }
+}
+
 /// Todo lo que está mal en un tema, no solo el primer fallo: así una persona o
 /// una IA pueden corregirlo de una vez.
 #[derive(Debug)]
@@ -217,7 +333,10 @@ impl Theme {
     pub fn load(path: &Path) -> Result<Self, ThemeError> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| ThemeError(vec![format!("no se pudo leer {}: {e}", path.display())]))?;
-        Self::parse(&text)
+        let theme = Self::parse(&text)?;
+        // Un tema cuyo fondo falta no es válido, aunque el JSON esté bien.
+        theme.wallpaper_path(path.parent().unwrap_or(Path::new(".")))?;
+        Ok(theme)
     }
 
     pub fn parse(text: &str) -> Result<Self, ThemeError> {
@@ -266,6 +385,32 @@ impl Theme {
                 "dock.radius: {} es más de la mitad del lado corto; máximo {limit}",
                 d.radius
             ));
+        }
+        if let Some(w) = &self.windows {
+            // Los tonos y el color de texto que Windows usa en sus botones.
+            let palette = accent_palette(w.accent);
+            let (button, label, name) = match w.mode {
+                Mode::Light => (palette[4], Rgb::new(255, 255, 255), "blanco"),
+                Mode::Dark => (palette[1], Rgb::new(0, 0, 0), "negro"),
+            };
+            for (field, contrast, hint) in [
+                (
+                    "windows.titleBar.text",
+                    w.title_bar.text.contrast(w.title_bar.background),
+                    "aléjalo de `background`".to_string(),
+                ),
+                (
+                    "windows.accent",
+                    button.contrast(label),
+                    format!("en este modo los botones llevan texto {name}"),
+                ),
+            ] {
+                if contrast < MIN_CONTRAST {
+                    errors.push(format!(
+                        "{field}: contraste {contrast:.1}, mínimo {MIN_CONTRAST}; {hint}"
+                    ));
+                }
+            }
         }
         errors
     }
@@ -335,6 +480,26 @@ mod tests {
             .replacen("\"blur\": 14", "\"blur\": -1", 1);
         let e = Theme::parse(&text).unwrap_err().0;
         assert_eq!(e.len(), 3, "{e:?}");
+    }
+
+    #[test]
+    fn contrast_matches_wcag() {
+        let (black, white) = (Rgb::new(0, 0, 0), Rgb::new(255, 255, 255));
+        assert!((black.contrast(white) - 21.0).abs() < 0.01);
+        assert!((white.contrast(Rgb::new(0x77, 0x77, 0x77)) - 4.48).abs() < 0.01);
+    }
+
+    #[test]
+    fn rejects_unreadable_colors() {
+        let e = errors("\"text\": \"#F1EEFF\"", "\"text\": \"#202020\"");
+        assert!(e[0].starts_with("windows.titleBar.text"), "{e:?}");
+        // Amarillo: bien en oscuro, ilegible en claro con texto blanco.
+        let yellow =
+            DEFAULT_THEME.replacen("\"accent\": \"#8B7CF6\"", "\"accent\": \"#FFE000\"", 1);
+        Theme::parse(&yellow).unwrap();
+        let light = yellow.replacen("\"dark\"", "\"light\"", 1);
+        let e = Theme::parse(&light).unwrap_err().0;
+        assert!(e[0].starts_with("windows.accent"), "{e:?}");
     }
 
     #[test]

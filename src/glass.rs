@@ -26,11 +26,18 @@ use windows::{
         },
         UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::*},
     },
-    core::{BOOL, Interface, Result, w},
+    core::{BOOL, Interface, PCWSTR, Result, w},
 };
 use windows_numerics::{Vector2, Vector3};
 
-use crate::theme::{Dock, Rgba};
+use crate::{
+    snapshot,
+    theme::{Dock, Rgba},
+    titlebars,
+};
+
+/// Nombre con el que la CLI encuentra la ventana de la app.
+pub const WINDOW_CLASS: PCWSTR = w!("SlopuifyGlass");
 
 thread_local! {
     /// Dónde está la píldora dentro de su ventana, en píxeles lógicos. `wndproc` la
@@ -243,7 +250,7 @@ fn vertical_gradient(
 }
 
 fn create_window() -> Result<HWND> {
-    let class = w!("SlopuifyGlass");
+    let class = WINDOW_CLASS;
     // SAFETY: `class` es estático y `wndproc` tiene la firma que Windows espera.
     unsafe {
         let instance = GetModuleHandleW(None)?;
@@ -334,6 +341,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             // Provisional, hasta que exista el menú de la etapa 2: clic derecho cierra.
             WM_NCRBUTTONUP => {
                 let _ = DestroyWindow(hwnd);
+                LRESULT(0)
+            }
+            // La CLI ha aplicado o quitado un tema.
+            titlebars::WM_THEME_CHANGED => {
+                let active = (wparam.0 != 0).then(snapshot::active_title_bar);
+                titlebars::set_active(active.flatten());
                 LRESULT(0)
             }
             WM_DESTROY => {
