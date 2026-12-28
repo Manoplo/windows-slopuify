@@ -3,6 +3,12 @@
   "version": 1,
   "name": "glassmorphislop",
   "wallpaper": "wallpaper.jpg",
+  "windows": {
+    "mode": "dark",
+    "transparency": true,
+    "accent": "#8B7CF6",
+    "titleBar": { "background": "#1B2340", "text": "#F1EEFF", "border": "#8B7CF6" }
+  },
   "dock": {
     "width": 560,
     "height": 76,

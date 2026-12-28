@@ -1,35 +1,60 @@
-//! Lectura y escritura del fondo de escritorio con la API oficial de Windows.
+//! Ajustes de Windows: fondo de escritorio y valores del Registro del usuario.
 //!
-//! No tocamos el Registro a mano: `SPIF_UPDATEINIFILE` hace que Windows guarde el
-//! cambio como lo haría su propio panel de configuración.
+//! Solo se escribe en `HKEY_CURRENT_USER`: no hace falta ser administrador y nada
+//! afecta a otros usuarios del PC.
 
-use std::{io, mem::size_of};
+use std::{io, path::PathBuf};
 
-use windows::Win32::UI::WindowsAndMessaging::{
-    SPI_GETDESKWALLPAPER, SPI_SETDESKWALLPAPER, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+use serde::{Deserialize, Serialize};
+use windows::{
+    Win32::{
+        Foundation::{ERROR_FILE_NOT_FOUND, LPARAM, WIN32_ERROR, WPARAM},
+        System::Registry::{
+            HKEY_CURRENT_USER, REG_BINARY, REG_DWORD, REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_ANY,
+            RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+        },
+        UI::WindowsAndMessaging::{
+            HWND_BROADCAST, SMTO_ABORTIFHUNG, SPI_GETDESKWALLPAPER, SPI_SETDESKWALLPAPER,
+            SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+            SendMessageTimeoutW, SystemParametersInfoW, WM_SETTINGCHANGE,
+        },
+    },
+    core::{HSTRING, w},
 };
 
-const BUFFER_CHARS: usize = 1024;
+const WALLPAPER_CHARS: usize = 1024;
 
-fn to_io(e: windows::core::Error) -> io::Error {
-    io::Error::other(e.to_string())
+/// Un archivo en `%LOCALAPPDATA%\Slopuify`. `SLOPUIFY_DATA` usa otra carpeta, para
+/// probar sin tocar los datos reales.
+pub fn data_file(name: &str) -> Result<PathBuf, String> {
+    let folder = match std::env::var_os("SLOPUIFY_DATA") {
+        Some(folder) => PathBuf::from(folder),
+        None => {
+            PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("no se encuentra %LOCALAPPDATA%")?)
+                .join("Slopuify")
+        }
+    };
+    std::fs::create_dir_all(&folder)
+        .map_err(|e| format!("no se pudo crear {}: {e}", folder.display()))?;
+    Ok(folder.join(name))
 }
 
 /// Ruta del fondo actual. Vacía si no hay imagen (color sólido).
 pub fn current_wallpaper() -> io::Result<String> {
-    let mut buffer = [0u16; BUFFER_CHARS];
-    // SAFETY: Windows escribe como mucho `BUFFER_CHARS` caracteres en el búfer.
+    let mut buffer = [0u16; WALLPAPER_CHARS];
+    // SAFETY: Windows escribe como mucho `WALLPAPER_CHARS` caracteres en el búfer.
     unsafe {
         SystemParametersInfoW(
             SPI_GETDESKWALLPAPER,
-            BUFFER_CHARS as u32,
+            WALLPAPER_CHARS as u32,
             Some(buffer.as_mut_ptr().cast()),
             SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-        )
+        )?;
     }
-    .map_err(to_io)?;
-    let len = buffer.iter().position(|&c| c == 0).unwrap_or(BUFFER_CHARS);
+    let len = buffer
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(WALLPAPER_CHARS);
     Ok(String::from_utf16_lossy(&buffer[..len]))
 }
 
@@ -43,10 +68,125 @@ pub fn set_wallpaper(path: &str) -> io::Result<()> {
             0,
             Some(wide.as_mut_ptr().cast()),
             SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
-        )
+        )?;
     }
-    .map_err(to_io)
+    Ok(())
 }
 
-// El tamaño del búfer debe coincidir con el tipo que espera la API.
-const _: () = assert!(size_of::<u16>() == 2);
+/// Un valor del Registro tal cual está guardado: tipo y bytes, sin interpretar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegValue {
+    pub kind: u32,
+    pub data: Vec<u8>,
+}
+
+impl RegValue {
+    pub fn dword(value: u32) -> Self {
+        Self {
+            kind: REG_DWORD.0,
+            data: value.to_le_bytes().to_vec(),
+        }
+    }
+
+    pub fn binary(data: Vec<u8>) -> Self {
+        Self {
+            kind: REG_BINARY.0,
+            data,
+        }
+    }
+}
+
+/// Lee un valor de `HKEY_CURRENT_USER`. `None` significa que no existe.
+pub fn read_registry(key: &str, name: &str) -> io::Result<Option<RegValue>> {
+    let (key, name) = (HSTRING::from(key), HSTRING::from(name));
+    let flags = RRF_RT_ANY | RRF_NOEXPAND;
+    let mut kind = REG_VALUE_TYPE::default();
+    let mut len = 0u32;
+    // SAFETY: sin búfer de destino, Windows solo devuelve el tipo y el tamaño.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &key,
+            &name,
+            flags,
+            Some(&mut kind),
+            None,
+            Some(&mut len),
+        )
+    };
+    if status == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
+    }
+    check(status)?;
+
+    let mut data = vec![0u8; len as usize];
+    // SAFETY: `len` es el tamaño real del búfer; si no bastara, daría error.
+    check(unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &key,
+            &name,
+            flags,
+            Some(&mut kind),
+            Some(data.as_mut_ptr().cast()),
+            Some(&mut len),
+        )
+    })?;
+    data.truncate(len as usize);
+    Ok(Some(RegValue { kind: kind.0, data }))
+}
+
+/// Escribe un valor en `HKEY_CURRENT_USER`, o lo borra si es `None`.
+pub fn write_registry(key: &str, name: &str, value: Option<&RegValue>) -> io::Result<()> {
+    let (key, name) = (HSTRING::from(key), HSTRING::from(name));
+    // SAFETY: el puntero y la longitud describen el mismo `Vec`.
+    let status = unsafe {
+        match value {
+            Some(v) => RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                &key,
+                &name,
+                v.kind,
+                Some(v.data.as_ptr().cast()),
+                v.data.len() as u32,
+            ),
+            None => RegDeleteKeyValueW(HKEY_CURRENT_USER, &key, &name),
+        }
+    };
+    if value.is_none() && status == ERROR_FILE_NOT_FOUND {
+        return Ok(());
+    }
+    check(status)
+}
+
+fn check(status: WIN32_ERROR) -> io::Result<()> {
+    Ok(status.ok()?)
+}
+
+/// Escribir en el Registro no redibuja nada: hay que avisar a las ventanas para que
+/// vuelvan a leer los colores.
+pub fn announce_colors() {
+    // SAFETY: el texto es estático. Las ventanas colgadas se saltan.
+    unsafe {
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            WPARAM(0),
+            LPARAM(w!("ImmersiveColorSet").as_ptr() as isize),
+            SMTO_ABORTIFHUNG,
+            200,
+            None,
+        );
+    }
+}
+
+/// El fondo es una presentación o Contenido destacado. Solo sabemos reponer la
+/// imagen que se ve ahora, no ese modo.
+pub fn wallpaper_rotates() -> bool {
+    let key = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Wallpapers";
+    let kind = read_registry(key, "BackgroundType").ok().flatten();
+    [2, 3]
+        .map(RegValue::dword)
+        .iter()
+        .any(|v| kind.as_ref() == Some(v))
+}

@@ -37,6 +37,17 @@
       "default": null,
       "maxLength": 200,
       "minLength": 1
+    },
+    "windows": {
+      "description": "Colores del propio Windows. Opcional: sin esta parte, no se tocan.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/WindowsColors"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "additionalProperties": false,
@@ -139,6 +150,18 @@
         "bottom"
       ]
     },
+    "Mode": {
+      "type": "string",
+      "enum": [
+        "light",
+        "dark"
+      ]
+    },
+    "Rgb": {
+      "description": "Color opaco #RRGGBB.",
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{6}$"
+    },
     "Rgba": {
       "description": "Color #RRGGBBAA. AA es la opacidad: 00 transparente, FF opaco.",
       "type": "string",
@@ -170,6 +193,55 @@
         "blur",
         "offsetY",
         "color"
+      ]
+    },
+    "TitleBar": {
+      "description": "Barra de título y borde de las ventanas. Las apps que dibujan su propia barra\n(navegadores, editores) solo muestran el borde.",
+      "type": "object",
+      "properties": {
+        "background": {
+          "$ref": "#/$defs/Rgb"
+        },
+        "border": {
+          "$ref": "#/$defs/Rgb"
+        },
+        "text": {
+          "description": "Debe leerse bien sobre `background`: contraste mínimo 4.5.",
+          "$ref": "#/$defs/Rgb"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "background",
+        "text",
+        "border"
+      ]
+    },
+    "WindowsColors": {
+      "description": "Aspecto general de Windows y de las ventanas de otras apps.",
+      "type": "object",
+      "properties": {
+        "accent": {
+          "description": "Color de botones y selecciones. En modo claro lleva texto blanco encima, así\nque no puede ser muy claro; en modo oscuro lleva texto negro.",
+          "$ref": "#/$defs/Rgb"
+        },
+        "mode": {
+          "$ref": "#/$defs/Mode"
+        },
+        "titleBar": {
+          "$ref": "#/$defs/TitleBar"
+        },
+        "transparency": {
+          "description": "Efectos translúcidos de Windows. Sin ellos, el dock pierde el cristal.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "transparency",
+        "accent",
+        "titleBar"
       ]
     }
   }
