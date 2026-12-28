@@ -4,7 +4,11 @@
 //! del JSON, la validación y el esquema que usan los editores y las IA. Los
 //! comentarios `///` de los campos acaban como descripciones en ese esquema.
 
-use std::{borrow::Cow, fmt, path::Path};
+use std::{
+    borrow::Cow,
+    fmt,
+    path::{Path, PathBuf},
+};
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Deserialize;
@@ -36,6 +40,10 @@ pub struct Theme {
     #[schemars(length(min = 1, max = NAME_MAX))]
     pub name: String,
     pub dock: Dock,
+    /// Imagen de fondo, dentro de la carpeta del tema. Opcional.
+    #[schemars(length(min = 1, max = 200))]
+    #[serde(default)]
+    pub wallpaper: Option<String>,
 }
 
 /// Píldora de cristal en la parte inferior. El fondo desenfocado lo pone Windows.
@@ -150,7 +158,57 @@ impl fmt::Display for ThemeError {
 
 impl std::error::Error for ThemeError {}
 
+/// Tamaño máximo del fondo. Por encima, algo no encaja en un tema ligero.
+const WALLPAPER_MAX_BYTES: u64 = 20 * 1024 * 1024;
+const WALLPAPER_EXTENSIONS: [&str; 4] = ["jpg", "jpeg", "png", "bmp"];
+
 impl Theme {
+    /// Ruta del fondo, dentro de la carpeta del tema. Nunca sale de ella.
+    pub fn wallpaper_path(&self, theme_dir: &Path) -> Result<Option<PathBuf>, ThemeError> {
+        let Some(name) = &self.wallpaper else {
+            return Ok(None);
+        };
+        let fail = |why: String| ThemeError(vec![format!("wallpaper {name:?}: {why}")]);
+
+        let relative = Path::new(name);
+        if relative.is_absolute() || relative.has_root() || name.contains(':') {
+            return Err(fail(
+                "debe ser una ruta relativa dentro de la carpeta del tema".into(),
+            ));
+        }
+        if relative
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err(fail("no puede usar '..' ni rutas especiales".into()));
+        }
+        let extension = relative
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        if !WALLPAPER_EXTENSIONS.contains(&extension.as_str()) {
+            return Err(fail(format!(
+                "formato no admitido; usa {}",
+                WALLPAPER_EXTENSIONS.join(", ")
+            )));
+        }
+
+        let path = theme_dir.join(relative);
+        let meta = std::fs::metadata(&path)
+            .map_err(|_| fail("no existe en la carpeta del tema".into()))?;
+        if !meta.is_file() {
+            return Err(fail("no es un archivo".into()));
+        }
+        if meta.len() > WALLPAPER_MAX_BYTES {
+            return Err(fail(format!(
+                "pesa más de {} MB",
+                WALLPAPER_MAX_BYTES / 1024 / 1024
+            )));
+        }
+        Ok(Some(path))
+    }
+
     /// El tema que va dentro del ejecutable.
     pub fn builtin() -> Result<Self, ThemeError> {
         Self::parse(DEFAULT_THEME)
@@ -277,6 +335,28 @@ mod tests {
             .replacen("\"blur\": 14", "\"blur\": -1", 1);
         let e = Theme::parse(&text).unwrap_err().0;
         assert_eq!(e.len(), 3, "{e:?}");
+    }
+
+    #[test]
+    fn wallpaper_must_stay_inside_the_theme_folder() {
+        let dir = std::env::temp_dir();
+        for bad in [
+            "../x.jpg",
+            r"C:\x.jpg",
+            "/x.jpg",
+            "sub/../../x.jpg",
+            "x.gif",
+            "nope.jpg",
+        ] {
+            let theme = Theme {
+                wallpaper: Some(bad.into()),
+                ..Theme::builtin().unwrap()
+            };
+            assert!(
+                theme.wallpaper_path(&dir).is_err(),
+                "{bad} debería rechazarse"
+            );
+        }
     }
 
     #[test]

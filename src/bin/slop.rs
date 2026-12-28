@@ -3,12 +3,17 @@
 
 use std::{path::Path, process::ExitCode};
 
-use slopuify::theme::{Theme, schema_json};
+use slopuify::{
+    snapshot,
+    theme::{Theme, schema_json},
+};
 
 const HELP: &str = "\
 slop: herramientas para temas de Slopuify
 
   slop validate <theme.json>   comprueba un tema y lista todos sus errores
+  slop apply <theme.json>      cambia el fondo al del tema, guardando el original
+  slop restore                 devuelve el fondo original
   slop schema [archivo]        muestra o guarda el esquema JSON del formato
 
 Código de salida: 0 correcto, 1 tema o archivo con errores, 2 comando mal escrito.";
@@ -21,6 +26,11 @@ fn main() -> ExitCode {
         ["validate", path] => Theme::load(Path::new(path))
             .map(|theme| println!("OK: {}", theme.name))
             .map_err(|e| e.to_string()),
+        ["apply", path] => Theme::load(Path::new(path))
+            .map_err(|e| e.to_string())
+            .and_then(|theme| snapshot::apply(Path::new(path), &theme))
+            .map(|msg| println!("{msg}")),
+        ["restore"] => snapshot::restore().map(|msg| println!("{msg}")),
         ["schema"] => {
             print!("{}", schema_json());
             Ok(())

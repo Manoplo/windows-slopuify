@@ -2,6 +2,7 @@
   "$schema": "../theme.schema.json",
   "version": 1,
   "name": "glassmorphislop",
+  "wallpaper": "wallpaper.jpg",
   "dock": {
     "width": 560,
     "height": 76,
