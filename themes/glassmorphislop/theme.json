@@ -1,0 +1,14 @@
+{
+  "$schema": "../theme.schema.json",
+  "version": 1,
+  "name": "glassmorphislop",
+  "dock": {
+    "width": 560,
+    "height": 76,
+    "radius": 28,
+    "bottomGap": 14,
+    "shadow": { "blur": 14, "offsetY": 3, "color": "#0000005A" },
+    "tint": { "top": "#FFFFFF40", "bottom": "#FFFFFF14" },
+    "edge": { "width": 1, "top": "#FFFFFFBE", "bottom": "#FFFFFF28" }
+  }
+}

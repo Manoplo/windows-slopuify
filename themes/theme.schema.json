@@ -1,0 +1,166 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Theme",
+  "description": "Tema de Slopuify. Todas las medidas son píxeles lógicos, como los `px` de CSS.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "description": "Ruta al esquema, para que el editor autocomplete. Slopuify la ignora.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "dock": {
+      "$ref": "#/$defs/Dock"
+    },
+    "name": {
+      "description": "Nombre visible del tema.",
+      "type": "string",
+      "maxLength": 40,
+      "minLength": 1
+    },
+    "version": {
+      "description": "Versión del formato. Por ahora siempre 1.",
+      "type": "integer",
+      "format": "uint32",
+      "maximum": 1,
+      "minimum": 1
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "name",
+    "dock"
+  ],
+  "$defs": {
+    "Dock": {
+      "description": "Píldora de cristal en la parte inferior. El fondo desenfocado lo pone Windows.",
+      "type": "object",
+      "properties": {
+        "bottomGap": {
+          "description": "Distancia al borde inferior de la pantalla.",
+          "type": "number",
+          "format": "float",
+          "maximum": 200.0,
+          "minimum": 0.0
+        },
+        "edge": {
+          "$ref": "#/$defs/Edge"
+        },
+        "height": {
+          "type": "number",
+          "format": "float",
+          "maximum": 160.0,
+          "minimum": 40.0
+        },
+        "radius": {
+          "description": "Radio de las esquinas. No puede superar la mitad de `height` ni de `width`.",
+          "type": "number",
+          "format": "float",
+          "maximum": 80.0,
+          "minimum": 0.0
+        },
+        "shadow": {
+          "$ref": "#/$defs/Shadow"
+        },
+        "tint": {
+          "description": "Velo de color sobre el fondo desenfocado. Con alfa alto deja de parecer cristal.",
+          "$ref": "#/$defs/Gradient"
+        },
+        "width": {
+          "type": "number",
+          "format": "float",
+          "maximum": 1600.0,
+          "minimum": 120.0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "width",
+        "height",
+        "radius",
+        "bottomGap",
+        "shadow",
+        "tint",
+        "edge"
+      ]
+    },
+    "Edge": {
+      "description": "Línea del contorno. Más clara arriba que abajo parece luz cenital.",
+      "type": "object",
+      "properties": {
+        "bottom": {
+          "$ref": "#/$defs/Rgba"
+        },
+        "top": {
+          "$ref": "#/$defs/Rgba"
+        },
+        "width": {
+          "type": "number",
+          "format": "float",
+          "maximum": 4.0,
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "width",
+        "top",
+        "bottom"
+      ]
+    },
+    "Gradient": {
+      "description": "Degradado vertical.",
+      "type": "object",
+      "properties": {
+        "bottom": {
+          "$ref": "#/$defs/Rgba"
+        },
+        "top": {
+          "$ref": "#/$defs/Rgba"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "top",
+        "bottom"
+      ]
+    },
+    "Rgba": {
+      "description": "Color #RRGGBBAA. AA es la opacidad: 00 transparente, FF opaco.",
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{8}$"
+    },
+    "Shadow": {
+      "type": "object",
+      "properties": {
+        "blur": {
+          "description": "Difuminado.",
+          "type": "number",
+          "format": "float",
+          "maximum": 64.0,
+          "minimum": 0.0
+        },
+        "color": {
+          "$ref": "#/$defs/Rgba"
+        },
+        "offsetY": {
+          "description": "Desplazamiento hacia abajo.",
+          "type": "number",
+          "format": "float",
+          "maximum": 32.0,
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "blur",
+        "offsetY",
+        "color"
+      ]
+    }
+  }
+}

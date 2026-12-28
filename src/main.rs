@@ -1,9 +1,9 @@
 // Sin consola: en Windows, un .exe es "de consola" salvo que se indique lo contrario.
 #![windows_subsystem = "windows"]
 
-mod glass;
-mod theme;
+use std::{error::Error, path::Path};
 
+use slopuify::{glass::Glass, theme::Theme};
 use windows::{
     Win32::UI::{
         HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
@@ -11,7 +11,7 @@ use windows::{
             DispatchMessageW, GetMessageW, MB_ICONERROR, MB_OK, MSG, MessageBoxW, TranslateMessage,
         },
     },
-    core::{HSTRING, Result, w},
+    core::{HSTRING, w},
 };
 
 fn main() {
@@ -29,12 +29,18 @@ fn main() {
     }
 }
 
-fn run() -> Result<()> {
+fn run() -> Result<(), Box<dyn Error>> {
+    // `slopuify.exe` usa el tema incluido; `slopuify.exe mi-tema.json`, ese archivo.
+    let theme = match std::env::args_os().nth(1) {
+        Some(path) => Theme::load(Path::new(&path))?,
+        None => Theme::builtin()?,
+    };
+
     // Trabajamos en píxeles reales; si no, Windows estira la imagen y sale borrosa.
     // SAFETY: se llama antes de crear ninguna ventana.
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)? };
 
-    let _glass = glass::Glass::show()?;
+    let _glass = Glass::show(&theme.dock)?;
 
     // El event loop. GetMessageW duerme hasta que pasa algo: en reposo no gasta CPU.
     let mut msg = MSG::default();

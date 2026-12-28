@@ -2,8 +2,12 @@
 name = "slopuify"
 version = "0.1.0"
 edition = "2024"
+default-run = "slopuify"
 
 [dependencies]
+schemars = "1.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 windows-numerics = "0.101"
 
 [dependencies.windows]
