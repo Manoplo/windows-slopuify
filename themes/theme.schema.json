@@ -27,6 +27,16 @@
       "format": "uint32",
       "maximum": 1,
       "minimum": 1
+    },
+    "wallpaper": {
+      "description": "Imagen de fondo, dentro de la carpeta del tema. Opcional.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null,
+      "maxLength": 200,
+      "minLength": 1
     }
   },
   "additionalProperties": false,
