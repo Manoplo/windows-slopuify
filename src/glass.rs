@@ -1,5 +1,7 @@
 //! La píldora de cristal: una ventana sin marco y un árbol de visuales.
 
+use std::cell::Cell;
+
 use windows::{
     System::DispatcherQueueController,
     UI::{
@@ -28,7 +30,31 @@ use windows::{
 };
 use windows_numerics::{Vector2, Vector3};
 
-use crate::theme;
+use crate::theme::{Dock, Rgba};
+
+thread_local! {
+    /// Dónde está la píldora dentro de su ventana, en píxeles lógicos. `wndproc` la
+    /// llama Windows, no nosotros, así que no podemos pasarle el tema.
+    static PILL: Cell<Pill> = const { Cell::new(Pill { margin: 0.0, width: 0.0, height: 0.0 }) };
+}
+
+#[derive(Clone, Copy)]
+struct Pill {
+    margin: f32,
+    width: f32,
+    height: f32,
+}
+
+impl From<Rgba> for Color {
+    fn from(c: Rgba) -> Self {
+        Self {
+            A: c.a,
+            R: c.r,
+            G: c.g,
+            B: c.b,
+        }
+    }
+}
 
 /// Mientras este valor exista, el cristal se ve. Los campos con `_` no se usan
 /// directamente, pero soltarlos destruiría lo que hay en pantalla.
@@ -38,11 +64,16 @@ pub struct Glass {
 }
 
 impl Glass {
-    pub fn show() -> Result<Self> {
+    pub fn show(dock: &Dock) -> Result<Self> {
+        PILL.set(Pill {
+            margin: dock.margin(),
+            width: dock.width,
+            height: dock.height,
+        });
         let hwnd = create_window()?;
         // SAFETY: hwnd acaba de crearse en este mismo hilo.
         let scale = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0;
-        place_window(hwnd, scale)?;
+        place_window(hwnd, dock, scale)?;
 
         // El compositor necesita una cola de tareas en el hilo que lo crea.
         // SAFETY: la estructura está completa y se llama una vez por hilo.
@@ -70,7 +101,7 @@ impl Glass {
         let interop: ICompositorDesktopInterop = compositor.cast()?;
         // SAFETY: hwnd es válido y pertenece a este hilo.
         let target = unsafe { interop.CreateDesktopWindowTarget(hwnd, true)? };
-        target.SetRoot(&build_scene(&compositor, scale)?)?;
+        target.SetRoot(&build_scene(&compositor, dock, scale)?)?;
 
         // SW_SHOWNOACTIVATE: aparece sin quitarle el foco a nadie.
         // SAFETY: hwnd es válido.
@@ -86,13 +117,13 @@ impl Glass {
 }
 
 /// El equivalente al HTML + CSS del cristal, de abajo arriba.
-fn build_scene(c: &Compositor, scale: f32) -> Result<ContainerVisual> {
+fn build_scene(c: &Compositor, dock: &Dock, scale: f32) -> Result<ContainerVisual> {
     let size = Vector2 {
-        x: theme::WIDTH * scale,
-        y: theme::HEIGHT * scale,
+        x: dock.width * scale,
+        y: dock.height * scale,
     };
-    let margin = theme::MARGIN * scale;
-    let radius = theme::RADIUS * scale;
+    let margin = dock.margin() * scale;
+    let radius = dock.radius * scale;
     let at_margin = Vector3 {
         x: margin,
         y: margin,
@@ -105,13 +136,13 @@ fn build_scene(c: &Compositor, scale: f32) -> Result<ContainerVisual> {
     // 1. Sombra. La máscara le da la forma: sin ella sería un rectángulo. El cristal
     //    tapa la parte central, y su pincel solo ve lo que hay detrás de la ventana.
     let shadow = c.CreateDropShadow()?;
-    shadow.SetBlurRadius(theme::SHADOW_BLUR * scale)?;
+    shadow.SetBlurRadius(dock.shadow.blur * scale)?;
     shadow.SetOffset(Vector3 {
         x: 0.0,
-        y: theme::SHADOW_OFFSET_Y * scale,
+        y: dock.shadow.offset_y * scale,
         z: 0.0,
     })?;
-    shadow.SetColor(theme::SHADOW)?;
+    shadow.SetColor(dock.shadow.color.into())?;
     shadow.SetMask(&rounded_mask(c, size, radius)?)?;
     let caster = c.CreateSpriteVisual()?;
     caster.SetSize(size)?;
@@ -131,13 +162,13 @@ fn build_scene(c: &Compositor, scale: f32) -> Result<ContainerVisual> {
     let tint = c.CreateSpriteVisual()?;
     tint.SetSize(size)?;
     tint.SetOffset(at_margin)?;
-    tint.SetBrush(&vertical_gradient(c, theme::TINT_TOP, theme::TINT_BOTTOM)?)?;
+    tint.SetBrush(&vertical_gradient(c, dock.tint.top, dock.tint.bottom)?)?;
     round(c, &tint.cast()?, size, radius)?;
     layers.InsertAtTop(&tint)?;
 
     // 4. Borde con brillo. El trazo se dibuja centrado en la línea, así que se
     //    mete medio grosor hacia dentro para que no se corte.
-    let stroke = theme::EDGE_WIDTH * scale;
+    let stroke = dock.edge.width * scale;
     let outline = c.CreateRoundedRectangleGeometry()?;
     outline.SetOffset(Vector2 {
         x: stroke / 2.0,
@@ -151,7 +182,7 @@ fn build_scene(c: &Compositor, scale: f32) -> Result<ContainerVisual> {
     outline.SetCornerRadius(Vector2 { x: r, y: r })?;
     let line = c.CreateSpriteShapeWithGeometry(&outline)?;
     line.SetStrokeThickness(stroke)?;
-    line.SetStrokeBrush(&vertical_gradient(c, theme::EDGE_TOP, theme::EDGE_BOTTOM)?)?;
+    line.SetStrokeBrush(&vertical_gradient(c, dock.edge.top, dock.edge.bottom)?)?;
     let edge = c.CreateShapeVisual()?;
     edge.SetSize(size)?;
     edge.SetOffset(at_margin)?;
@@ -199,15 +230,15 @@ fn round(c: &Compositor, visual: &Visual, size: Vector2, radius: f32) -> Result<
 /// `linear-gradient(to bottom, top, bottom)`.
 fn vertical_gradient(
     c: &Compositor,
-    top: Color,
-    bottom: Color,
+    top: Rgba,
+    bottom: Rgba,
 ) -> Result<CompositionLinearGradientBrush> {
     let brush = c.CreateLinearGradientBrush()?;
     brush.SetStartPoint(Vector2 { x: 0.0, y: 0.0 })?;
     brush.SetEndPoint(Vector2 { x: 0.0, y: 1.0 })?;
     let stops = brush.ColorStops()?;
-    stops.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, top)?)?;
-    stops.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, bottom)?)?;
+    stops.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, top.into())?)?;
+    stops.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, bottom.into())?)?;
     Ok(brush)
 }
 
@@ -246,7 +277,7 @@ fn create_window() -> Result<HWND> {
 }
 
 /// Centra la píldora abajo, dentro de la zona que no ocupa la barra de tareas.
-fn place_window(hwnd: HWND, scale: f32) -> Result<()> {
+fn place_window(hwnd: HWND, dock: &Dock, scale: f32) -> Result<()> {
     let mut area = RECT::default();
     // SAFETY: SPI_GETWORKAREA escribe exactamente un RECT.
     unsafe {
@@ -257,10 +288,10 @@ fn place_window(hwnd: HWND, scale: f32) -> Result<()> {
             SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
         )?;
     }
-    let width = ((theme::WIDTH + 2.0 * theme::MARGIN) * scale).round() as i32;
-    let height = ((theme::HEIGHT + 2.0 * theme::MARGIN) * scale).round() as i32;
+    let width = ((dock.width + 2.0 * dock.margin()) * scale).round() as i32;
+    let height = ((dock.height + 2.0 * dock.margin()) * scale).round() as i32;
     let x = area.left + (area.right - area.left - width) / 2;
-    let y = area.bottom - height + ((theme::MARGIN - theme::BOTTOM_GAP) * scale).round() as i32;
+    let y = area.bottom - height + ((dock.margin() - dock.bottom_gap) * scale).round() as i32;
     // SAFETY: hwnd es válido.
     unsafe {
         SetWindowPos(
@@ -289,9 +320,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 };
                 let _ = ScreenToClient(hwnd, &mut point);
                 let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
-                let x = point.x as f32 / scale - theme::MARGIN;
-                let y = point.y as f32 / scale - theme::MARGIN;
-                let inside = (0.0..theme::WIDTH).contains(&x) && (0.0..theme::HEIGHT).contains(&y);
+                let pill = PILL.get();
+                let x = point.x as f32 / scale - pill.margin;
+                let y = point.y as f32 / scale - pill.margin;
+                let inside = (0.0..pill.width).contains(&x) && (0.0..pill.height).contains(&y);
                 LRESULT(if inside {
                     HTCAPTION as isize
                 } else {

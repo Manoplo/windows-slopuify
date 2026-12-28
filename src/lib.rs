@@ -1,0 +1,4 @@
+//! Motor de Slopuify. Lo comparten la app (`main.rs`) y la CLI (`bin/slop.rs`).
+
+pub mod glass;
+pub mod theme;
