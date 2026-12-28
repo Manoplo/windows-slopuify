@@ -2,9 +2,12 @@
 
 use std::{cell::RefCell, collections::VecDeque, sync::LazyLock};
 
-use slopuify::theme::{Dock as Style, Rgba};
+use slopuify::{
+    session, snapshot, taskbar,
+    theme::{Dock as Style, Rgba},
+};
 
-use crate::apps::Pixels;
+use crate::{apps::Pixels, drop};
 use windows::{
     Foundation::{Size, TimeSpan},
     Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat},
@@ -25,7 +28,9 @@ use windows::{
         System::{LibraryLoader::GetModuleHandleW, WinRT::Composition::*},
         UI::{
             Controls::WM_MOUSELEAVE,
-            Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent},
+            Input::KeyboardAndMouse::{
+                ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+            },
             Shell::{ABM_NEW, ABM_REMOVE, ABM_SETPOS, APPBARDATA, SHAppBarMessage},
             WindowsAndMessaging::*,
         },
@@ -55,7 +60,19 @@ pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color {
 pub enum Event {
     DockMove(f32, f32),
     DockLeave,
-    DockClick(f32, f32),
+    DockPress(f32, f32),
+    DockRelease(f32, f32),
+    DockCancel,
+    /// Clic en una zona que no es la balda.
+    Tap(f32, f32),
+    DragOver(f32, f32),
+    DragLeave,
+    Dropped,
+    /// La lista de apps ha cambiado desde fuera.
+    Reload,
+    /// Ha cambiado la pantalla o se ha reiniciado el Explorador.
+    Display,
+    ShellBack,
     Menu,
     Swap,
     Second,
@@ -93,7 +110,15 @@ pub enum Role {
     Plain,
     /// Nunca se ve: recibe el temporizador y los avisos, y sobrevive a las escenas.
     Control,
+    /// Invisible: recibe clics sueltos.
+    Tap,
 }
+
+const DISPLAY_TIMER: usize = 2;
+/// Aviso de Windows: el Explorador ha arrancado y hay una barra de tareas nueva.
+static SHELL_BACK: LazyLock<u32> =
+    // SAFETY: texto estático.
+    LazyLock::new(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) });
 
 pub const WM_THEMED: u32 = WM_APP + 2;
 /// Solo para pruebas: cambiar de escena sin abrir el menú.
@@ -112,6 +137,7 @@ pub fn destroy_windows() {
             if reserved {
                 SHAppBarMessage(ABM_REMOVE, &mut appbar(hwnd));
             }
+            drop::forget(hwnd);
             let _ = DestroyWindow(hwnd);
         }
     }
@@ -170,7 +196,7 @@ pub fn reserve(hwnd: HWND, edge: u32, area: RECT) {
 }
 
 pub fn create_window(role: Role, r: RECT, topmost: bool) -> Result<HWND> {
-    let class = w!("SlopuifyEscena");
+    let class = session::CLASS;
     // SAFETY: la clase es estática; registrarla dos veces solo falla sin efectos.
     unsafe {
         let instance = GetModuleHandleW(None)?;
@@ -192,7 +218,11 @@ pub fn create_window(role: Role, r: RECT, topmost: bool) -> Result<HWND> {
         let hwnd = CreateWindowExW(
             ex,
             class,
-            w!("Slopuify escena"),
+            if role == Role::Control {
+                session::TITLE
+            } else {
+                w!("Slopuify escena")
+            },
             WS_POPUP,
             r.left,
             r.top,
@@ -209,6 +239,9 @@ pub fn create_window(role: Role, r: RECT, topmost: bool) -> Result<HWND> {
         }
         if role == Role::Ghost {
             SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)?;
+        }
+        if role == Role::DockInput {
+            drop::listen(hwnd)?;
         }
         let on = BOOL::from(true);
         DwmSetWindowAttribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, (&raw const on).cast(), 4)?;
@@ -239,14 +272,50 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 push(Event::DockMove(x + left, y + top));
             }
             WM_MOUSELEAVE => push(Event::DockLeave),
+            WM_LBUTTONDOWN if role == Role::DockInput as isize => {
+                // Así el arrastre sigue llegando aunque el ratón salga de la ventana.
+                if !offscreen() {
+                    SetCapture(hwnd);
+                }
+                let (left, top) = corner(hwnd);
+                push(Event::DockPress(x + left, y + top));
+            }
             WM_LBUTTONUP if role == Role::DockInput as isize => {
                 let (left, top) = corner(hwnd);
-                push(Event::DockClick(x + left, y + top));
+                push(Event::DockRelease(x + left, y + top));
+                let _ = ReleaseCapture();
             }
-            WM_RBUTTONUP if role == Role::DockInput as isize => push(Event::Menu),
+            WM_CAPTURECHANGED => push(Event::DockCancel),
+            WM_LBUTTONUP if role == Role::Tap as isize => {
+                let (left, top) = corner(hwnd);
+                push(Event::Tap(x + left, y + top));
+            }
+            WM_RBUTTONUP if role == Role::DockInput as isize || role == Role::Tap as isize => {
+                push(Event::Menu)
+            }
             WM_SWAP => push(Event::Swap),
-            WM_CLOSE | WM_ENDSESSION => push(Event::Quit),
+            // Windows se apaga y no espera al bucle principal: se restaura aquí mismo.
+            WM_ENDSESSION if role == Role::Control as isize && wp.0 != 0 => {
+                if !offscreen() {
+                    let _ = taskbar::restore();
+                    if snapshot::is_active() {
+                        let _ = snapshot::restore();
+                    }
+                }
+                push(Event::Quit);
+            }
+            WM_CLOSE => push(Event::Quit),
+            WM_TIMER if wp.0 == DISPLAY_TIMER => {
+                let _ = KillTimer(Some(hwnd), DISPLAY_TIMER);
+                push(Event::Display);
+            }
             WM_TIMER => push(Event::Second),
+            session::WM_RELOAD => push(Event::Reload),
+            // Llegan varios seguidos: se espera a que la pantalla se asiente.
+            WM_DISPLAYCHANGE if role == Role::Control as isize => {
+                SetTimer(Some(hwnd), DISPLAY_TIMER, 700, None);
+            }
+            _ if msg == *SHELL_BACK && role == Role::Control as isize => push(Event::ShellBack),
             WM_THEMED => push(Event::Themed),
             _ => return DefWindowProcW(hwnd, msg, wp, lp),
         }
@@ -357,6 +426,15 @@ impl Ui {
         }
     }
 
+    /// Anchura de un texto en píxeles reales.
+    pub fn measure(&self, s: &str, size: f32, weight: i32, face: Face) -> Result<f32> {
+        let layout = text_layout(&self.text, s, size * self.scale, weight, face)?;
+        let mut m = DWRITE_TEXT_METRICS::default();
+        // SAFETY: `m` es local.
+        unsafe { layout.GetMetrics(&mut m)? };
+        Ok(m.width)
+    }
+
     pub fn animate_in(
         &self,
         visual: &Visual,
@@ -413,6 +491,8 @@ pub enum Face {
     Sans,
     Serif,
     SerifItalic,
+    /// Los símbolos de Windows 11.
+    Icons,
 }
 
 #[derive(Clone, Copy)]
@@ -429,6 +509,37 @@ pub struct Pen<'a> {
     scale: f32,
 }
 
+/// `size` en píxeles reales.
+fn text_layout(
+    factory: &IDWriteFactory,
+    s: &str,
+    size: f32,
+    weight: i32,
+    face: Face,
+) -> Result<IDWriteTextLayout> {
+    let (family, style) = match face {
+        Face::Sans => (w!("Segoe UI Variable Display"), DWRITE_FONT_STYLE_NORMAL),
+        Face::Serif => (w!("Sitka Display"), DWRITE_FONT_STYLE_NORMAL),
+        Face::Icons => (w!("Segoe Fluent Icons"), DWRITE_FONT_STYLE_NORMAL),
+        Face::SerifItalic => (w!("Sitka Display"), DWRITE_FONT_STYLE_ITALIC),
+    };
+    // SAFETY: el texto se copia dentro de la maquetación.
+    unsafe {
+        let format = factory.CreateTextFormat(
+            family,
+            None,
+            DWRITE_FONT_WEIGHT(weight),
+            style,
+            DWRITE_FONT_STRETCH_NORMAL,
+            size,
+            w!("es-es"),
+        )?;
+        format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+        let wide: Vec<u16> = s.encode_utf16().collect();
+        factory.CreateTextLayout(&wide, &format, 4000.0, 1000.0)
+    }
+}
+
 impl Pen<'_> {
     fn brush(&self, c: Color) -> Result<ID2D1SolidColorBrush> {
         let f = |v: u8| v as f32 / 255.0;
@@ -440,29 +551,6 @@ impl Pen<'_> {
         };
         // SAFETY: el color vive durante la llamada.
         unsafe { self.dc.CreateSolidColorBrush(&color, None) }
-    }
-
-    fn layout(&self, s: &str, size: f32, weight: i32, face: Face) -> Result<IDWriteTextLayout> {
-        let (family, style) = match face {
-            Face::Sans => (w!("Segoe UI Variable Display"), DWRITE_FONT_STYLE_NORMAL),
-            Face::Serif => (w!("Sitka Display"), DWRITE_FONT_STYLE_NORMAL),
-            Face::SerifItalic => (w!("Sitka Display"), DWRITE_FONT_STYLE_ITALIC),
-        };
-        // SAFETY: el texto se copia dentro de la maquetación.
-        unsafe {
-            let format = self.text.CreateTextFormat(
-                family,
-                None,
-                DWRITE_FONT_WEIGHT(weight),
-                style,
-                DWRITE_FONT_STRETCH_NORMAL,
-                size * self.scale,
-                w!("es-es"),
-            )?;
-            format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-            let wide: Vec<u16> = s.encode_utf16().collect();
-            self.text.CreateTextLayout(&wide, &format, 4000.0, 1000.0)
-        }
     }
 
     pub fn serif(
@@ -502,7 +590,7 @@ impl Pen<'_> {
         face: Face,
     ) -> Result<f32> {
         let (x, y) = (at.x, at.y);
-        let layout = self.layout(s, size, weight, face)?;
+        let layout = text_layout(self.text, s, size * self.scale, weight, face)?;
         let mut m = DWRITE_TEXT_METRICS::default();
         // SAFETY: `m` es válido y el layout vive durante el dibujo.
         unsafe {
@@ -520,16 +608,20 @@ impl Pen<'_> {
     }
 
     pub fn pill(&self, w: f32, h: f32, c: Color) -> Result<()> {
+        self.round(0.0, 0.0, w, h, h / 2.0, c)
+    }
+
+    pub fn round(&self, x: f32, y: f32, w: f32, h: f32, radius: f32, c: Color) -> Result<()> {
         let rect = D2D_RECT_F {
-            left: 0.0,
-            top: 0.0,
-            right: w,
-            bottom: h,
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
         };
         let r = D2D1_ROUNDED_RECT {
             rect,
-            radiusX: h / 2.0,
-            radiusY: h / 2.0,
+            radiusX: radius,
+            radiusY: radius,
         };
         // SAFETY: la geometría vive durante la llamada.
         unsafe { self.dc.FillRoundedRectangle(&r, &self.brush(c)?) };

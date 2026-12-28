@@ -4,41 +4,27 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
-        Storage::EnhancedStorage::PKEY_AppUserModel_ID,
+        Storage::{
+            EnhancedStorage::PKEY_AppUserModel_ID, Packaging::Appx::GetApplicationUserModelId,
+        },
         System::Threading::*,
         UI::{
+            Input::KeyboardAndMouse::*,
             Shell::{PropertiesSystem::*, *},
             WindowsAndMessaging::*,
         },
     },
-    core::{BOOL, GUID, HSTRING, PWSTR, Result, w},
+    core::{BOOL, HSTRING, PWSTR, Result, w},
 };
 
-/// Candidatas; las que no estén instaladas se saltan.
-const CANDIDATES: [&str; 11] = [
-    "Microsoft.Windows.Explorer",
-    "Chrome",
-    "MSEdge",
-    "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
-    "dev.warp.Warp",
-    "Claude_pzs8sxrjxfjjc!Claude",
-    "com.squirrel.Discord.Discord",
-    r"{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}\Steam\Steam.exe",
-    "Microsoft.Office.WINWORD.EXE.15",
-    "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
-    "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
-];
-
-/// `System.Link.TargetParsingPath`: el `.exe` al que apunta la app.
-const TARGET_PATH: PROPERTYKEY = PROPERTYKEY {
-    fmtid: GUID::from_u128(0xb9b4b3fc_2b51_4a42_b5d8_324146afcf25),
-    pid: 2,
-};
+use slopuify::pins;
 
 pub struct App {
     pub name: String,
-    pub icon: Pixels,
-    id: String,
+    /// `None` en las piezas propias, que se dibujan a mano.
+    pub icon: Option<Pixels>,
+    /// Lo que se guarda en la lista del usuario y lo que se abre.
+    pub target: String,
     exe: String,
 }
 
@@ -48,38 +34,157 @@ pub struct Pixels {
     pub data: Vec<u8>,
 }
 
-pub fn installed(icon_px: i32) -> Vec<App> {
-    CANDIDATES
-        .iter()
-        .filter_map(|id| load(id, icon_px).ok())
-        .collect()
-}
+/// Tamaño al que se piden los iconos: de sobra para el dock ampliado.
+const ICON_PX: i32 = 160;
 
-fn load(id: &str, icon_px: i32) -> Result<App> {
-    // SAFETY: COM está iniciado en este hilo; cada recurso se libera tras usarlo.
-    unsafe {
-        let path = HSTRING::from(format!(r"shell:AppsFolder\{id}"));
-        let item: IShellItem2 = SHCreateItemFromParsingName(&path, None)?;
-        let name = take(item.GetDisplayName(SIGDN_NORMALDISPLAY)?);
-        let exe = item
-            .GetString(&TARGET_PATH)
-            .map(|s| take(s))
-            .unwrap_or_default();
+impl App {
+    pub fn load(target: &str) -> Result<Self> {
+        let item = pins::item(target)?;
         let images: IShellItemImageFactory = windows::core::Interface::cast(&item)?;
         let size = SIZE {
-            cx: icon_px,
-            cy: icon_px,
+            cx: ICON_PX,
+            cy: ICON_PX,
         };
-        let bitmap = images.GetImage(size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)?;
-        let icon = pixels(bitmap);
-        let _ = DeleteObject(bitmap.into());
-        Ok(App {
-            name,
-            icon,
-            id: id.to_lowercase(),
-            exe: file_name(&exe),
+        // SAFETY: el mapa de bits es nuestro y se libera tras copiarlo.
+        let icon = unsafe {
+            let bitmap = images.GetImage(size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)?;
+            let icon = pixels(bitmap);
+            let _ = DeleteObject(bitmap.into());
+            icon
+        };
+        let program = pins::program(&item);
+        // De una ruta suelta, el programa es ella misma.
+        let program = if program.is_empty() { target } else { &program };
+        let mut exe = file_name(program);
+        if !exe.ends_with(".exe") {
+            exe.clear();
+        }
+        Ok(Self {
+            name: pins::name(&item)?.trim_end_matches(".exe").into(),
+            icon: Some(icon),
+            target: target.into(),
+            exe,
         })
     }
+
+    /// El botón de Inicio.
+    pub fn start() -> Self {
+        Self {
+            name: "Inicio".into(),
+            icon: None,
+            target: START.into(),
+            exe: String::new(),
+        }
+    }
+
+    /// La ventana dice ser de esta app.
+    pub fn is(&self, w: &Window) -> bool {
+        pins::same(&w.id, &self.target) || pins::same(&w.path, &self.target)
+    }
+
+    /// La ventana la abre el mismo programa.
+    pub fn runs(&self, w: &Window) -> bool {
+        !self.exe.is_empty() && file_name(&w.path) == self.exe
+    }
+
+    pub fn launch(&self) {
+        // Las direcciones `shell:` las abre el Explorador; las rutas, su programa.
+        let path = HSTRING::from(pins::address(&self.target));
+        // SAFETY: los textos viven durante la llamada.
+        unsafe { ShellExecuteW(None, w!("open"), &path, None, None, SW_SHOWNORMAL) };
+    }
+
+    /// Abre la app, la trae al frente, alterna entre sus ventanas o minimiza la única.
+    /// Devuelve si la está abriendo de cero.
+    pub fn activate(&self, windows: &[HWND]) -> bool {
+        if self.target == START {
+            press_with_win(None);
+            return false;
+        }
+        match windows {
+            [] => {
+                self.launch();
+                return true;
+            }
+            [one] if front() == *one => minimize(*one),
+            // Van de delante atrás: la última es la que lleva más tiempo sin verse.
+            [.., last] if windows.contains(&front()) => bring(*last),
+            [first, ..] => bring(*first),
+        }
+        false
+    }
+}
+
+/// No puede ser una app: los identificadores de Windows no llevan espacios.
+const START: &str = "slopuify inicio";
+
+pub fn bring(hwnd: HWND) {
+    // SAFETY: un hwnd caducado solo hace fallar la llamada.
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+fn minimize(hwnd: HWND) {
+    // SAFETY: un hwnd caducado solo hace fallar la llamada.
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_MINIMIZE);
+    }
+}
+
+pub fn close(hwnd: HWND) {
+    // SAFETY: un hwnd caducado solo hace fallar la llamada. La app decide si pregunta.
+    unsafe {
+        let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// Pulsa la tecla Windows, sola o con una letra: así se abren los paneles del sistema
+/// (Win+A, red y volumen; Win+N, notificaciones) aunque la barra no esté.
+pub fn press_with_win(letter: Option<u8>) {
+    if crate::ui::offscreen() {
+        return;
+    }
+    let key = |vk: VIRTUAL_KEY, up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                dwFlags: if up {
+                    KEYEVENTF_KEYUP
+                } else {
+                    KEYBD_EVENT_FLAGS(0)
+                },
+                ..Default::default()
+            },
+        },
+    };
+    let mut keys = vec![key(VK_LWIN, false)];
+    if let Some(l) = letter {
+        let l = VIRTUAL_KEY(l as u16);
+        keys.extend([key(l, false), key(l, true)]);
+    }
+    keys.push(key(VK_LWIN, true));
+    // SAFETY: cada pulsación lleva su suelta en el mismo envío.
+    unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
+}
+
+/// La carpeta de Windows con todas las apps instaladas, para arrastrarlas al dock.
+pub fn open_catalog() {
+    // SAFETY: textos estáticos.
+    unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            w!("shell:AppsFolder"),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
 }
 
 unsafe fn pixels(bitmap: HBITMAP) -> Pixels {
@@ -131,23 +236,27 @@ unsafe fn pixels(bitmap: HBITMAP) -> Pixels {
     }
 }
 
-unsafe fn take(s: PWSTR) -> String {
-    // SAFETY: Windows nos cede la cadena; se copia y se libera.
-    unsafe {
-        let text = s.to_string().unwrap_or_default();
-        windows::Win32::System::Com::CoTaskMemFree(Some(s.0.cast()));
-        text
-    }
-}
-
 fn file_name(path: &str) -> String {
     path.rsplit('\\').next().unwrap_or_default().to_lowercase()
 }
 
 pub struct Window {
     pub hwnd: HWND,
+    /// Identificador de la app; vacío si no tiene.
     id: String,
-    exe: String,
+    /// Ruta completa del programa; vacía si no nos deja verla.
+    path: String,
+}
+
+impl Window {
+    /// Por dónde buscar su nombre y su icono, de mejor a peor.
+    pub fn identities(&self) -> Vec<&str> {
+        [&self.id, &self.path]
+            .into_iter()
+            .filter(|t| !t.is_empty())
+            .map(String::as_str)
+            .collect()
+    }
 }
 
 impl Pixels {
@@ -170,47 +279,6 @@ impl Pixels {
     }
 }
 
-impl App {
-    pub fn window<'a>(&self, open: &'a [Window]) -> Option<&'a Window> {
-        open.iter().find(|w| self.matches(w))
-    }
-
-    fn matches(&self, w: &Window) -> bool {
-        (!w.id.is_empty() && w.id == self.id) || (!self.exe.is_empty() && w.exe == self.exe)
-    }
-
-    /// Si la ventana `hwnd` es de esta app.
-    pub fn owns(&self, open: &[Window], hwnd: HWND) -> bool {
-        open.iter().any(|w| w.hwnd == hwnd && self.matches(w))
-    }
-
-    /// Abre la app, la trae al frente o la minimiza si ya lo estaba.
-    pub fn activate(&self) -> bool {
-        let open = open_windows();
-        // SAFETY: un hwnd caducado solo hace fallar la llamada.
-        unsafe {
-            match self.window(&open) {
-                Some(w) if front() == w.hwnd => {
-                    let _ = ShowWindow(w.hwnd, SW_MINIMIZE);
-                    false
-                }
-                Some(w) => {
-                    if IsIconic(w.hwnd).as_bool() {
-                        let _ = ShowWindow(w.hwnd, SW_RESTORE);
-                    }
-                    let _ = SetForegroundWindow(w.hwnd);
-                    false
-                }
-                None => {
-                    let path = HSTRING::from(format!(r"shell:AppsFolder\{}", self.id));
-                    ShellExecuteW(None, w!("open"), &path, None, None, SW_SHOWNORMAL);
-                    true
-                }
-            }
-        }
-    }
-}
-
 pub fn front() -> HWND {
     // SAFETY: sin parámetros.
     unsafe { GetForegroundWindow() }
@@ -224,14 +292,17 @@ pub fn open_windows() -> Vec<Window> {
             let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
             if IsWindowVisible(hwnd).as_bool()
                 && ex & WS_EX_TOOLWINDOW.0 == 0
+                // Los diálogos no cuentan aparte de la ventana que los abre.
+                && (ex & WS_EX_APPWINDOW.0 != 0
+                    || GetWindow(hwnd, GW_OWNER).is_err())
                 && GetWindowTextLengthW(hwnd) > 0
                 && !cloaked(hwnd)
             {
-                (*(list.0 as *mut Vec<Window>)).push(Window {
-                    hwnd,
-                    id: app_id(hwnd),
-                    exe: exe(hwnd),
-                });
+                let (path, package) = process(hwnd);
+                let id = Some(app_id(hwnd))
+                    .filter(|id| !id.is_empty())
+                    .unwrap_or(package);
+                (*(list.0 as *mut Vec<Window>)).push(Window { hwnd, id, path });
             }
         }
         true.into()
@@ -271,27 +342,35 @@ fn app_id(hwnd: HWND) -> String {
     unsafe {
         SHGetPropertyStoreForWindow::<IPropertyStore>(hwnd)
             .and_then(|s| s.GetValue(&PKEY_AppUserModel_ID))
-            .map(|v| v.to_string().to_lowercase())
+            .map(|v| v.to_string())
             .unwrap_or_default()
     }
 }
 
-fn exe(hwnd: HWND) -> String {
-    // SAFETY: el proceso se cierra siempre tras consultarlo.
+/// Ruta del programa y, si viene de un paquete de la Store, su identificador.
+fn process(hwnd: HWND) -> (String, String) {
+    let mut b = [0u16; 512];
+    let mut pid = 0;
+    // SAFETY: los búferes declaran su tamaño y el proceso se cierra siempre.
     unsafe {
-        let mut pid = 0;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
         let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-            return String::new();
+            return Default::default();
         };
-        let mut b = [0u16; 512];
         let mut n = b.len() as u32;
         let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(b.as_mut_ptr()), &mut n);
-        let _ = CloseHandle(p);
-        if ok.is_ok() {
-            file_name(&String::from_utf16_lossy(&b[..n as usize]))
+        let path = match ok {
+            Ok(()) => String::from_utf16_lossy(&b[..n as usize]),
+            Err(_) => String::new(),
+        };
+        n = b.len() as u32;
+        let found = GetApplicationUserModelId(p, &mut n, Some(PWSTR(b.as_mut_ptr())));
+        let id = if found.is_ok() && n > 0 {
+            String::from_utf16_lossy(&b[..n as usize - 1])
         } else {
             String::new()
-        }
+        };
+        let _ = CloseHandle(p);
+        (path, id)
     }
 }

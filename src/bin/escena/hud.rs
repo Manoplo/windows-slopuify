@@ -8,7 +8,7 @@ use windows::{
             SystemInformation::{GetLocalTime, GlobalMemoryStatusEx, MEMORYSTATUSEX},
             Threading::GetSystemTimes,
         },
-        UI::Shell::ABE_TOP,
+        UI::{Shell::ABE_TOP, WindowsAndMessaging::GetWindowRect},
     },
     core::{HSTRING, Interface, Result},
 };
@@ -95,7 +95,8 @@ impl Load {
 
 pub struct Bar {
     _target: DesktopWindowTarget,
-    pub hwnd: HWND,
+    hwnd: HWND,
+    input: HWND,
     canvas: Canvas,
     size: (f32, f32),
     shown: String,
@@ -130,13 +131,44 @@ impl Bar {
         };
         reserve(hwnd, ABE_TOP, area);
         show_window(hwnd, true);
+        // La sombra deja pasar los clics; el cuerpo de la barra, no.
+        let input = create_window(
+            Role::Tap,
+            RECT {
+                left: screen.left + ui.px(10.0) as i32,
+                top: top as i32,
+                right: screen.right - ui.px(10.0) as i32,
+                bottom: (top + h) as i32,
+            },
+            true,
+        )?;
+        show_window(input, true);
         Ok(Self {
             _target: target,
             hwnd,
+            input,
             canvas,
             size: (w, h),
             shown: String::new(),
         })
+    }
+
+    pub fn show(&self, visible: bool) {
+        show_window(self.hwnd, visible);
+        show_window(self.input, visible);
+    }
+
+    /// A la derecha, red y volumen; en el reloj, notificaciones; a la izquierda, Inicio.
+    pub fn tap(&self, x: f32) {
+        let mut r = RECT::default();
+        // SAFETY: `r` es local.
+        let _ = unsafe { GetWindowRect(self.hwnd, &mut r) };
+        match (x - r.left as f32) / (r.right - r.left) as f32 {
+            ..0.1 => apps::press_with_win(None),
+            0.44..0.56 => apps::press_with_win(Some(b'N')),
+            0.7.. => apps::press_with_win(Some(b'A')),
+            _ => {}
+        }
     }
 
     pub fn update(&mut self, ui: &Ui, load: &Load) -> Result<()> {
@@ -183,9 +215,19 @@ impl Bar {
                 Align::Left,
             )?;
             pen.text(&c.time, w / 2.0, h / 2.0, 14.5, 700, white, Align::Center)?;
+            let icons = v2(w - ui.px(20.0), h / 2.0);
+            pen.write(
+                "\u{E701}  \u{E767}",
+                icons,
+                15.0,
+                400,
+                white,
+                Align::Right,
+                Face::Icons,
+            )?;
             let used = pen.text(
                 &c.date,
-                w - ui.px(20.0),
+                w - ui.px(86.0),
                 h / 2.0,
                 13.5,
                 600,
@@ -194,7 +236,7 @@ impl Bar {
             )?;
             pen.text(
                 &status,
-                w - ui.px(48.0) - used,
+                w - ui.px(114.0) - used,
                 h / 2.0,
                 13.0,
                 500,

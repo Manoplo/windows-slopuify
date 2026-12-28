@@ -2,7 +2,7 @@
 
 use windows::{Win32::Foundation::RECT, core::Result};
 
-use crate::{Cover, Scene, dock::Dock, hud::*, ui::*};
+use crate::{Cover, Scene, dock::Dock, hud::*, shelf::Rack, ui::*};
 
 pub struct Slop {
     time: Widget,
@@ -10,6 +10,7 @@ pub struct Slop {
     sky: Sky,
     bar: Bar,
     dock: Dock,
+    bar_end: f32,
 }
 
 impl Slop {
@@ -23,23 +24,39 @@ impl Slop {
             sky: Sky::new(ui, screen)?,
             bar: Bar::new(ui, screen)?,
             dock: Dock::new(ui, screen)?,
+            bar_end: screen.top as f32 + ui.px(60.0),
         })
     }
 }
 
 impl Scene for Slop {
     fn pointer(&mut self, at: Option<(f32, f32)>) -> Result<()> {
-        self.dock.pointer(at.map(|p| p.0))
+        self.dock.pointer(at)
     }
 
     fn click(&mut self) {
         self.dock.click();
     }
 
+    fn tap(&mut self, x: f32, y: f32) -> bool {
+        let on_bar = y < self.bar_end;
+        if on_bar {
+            self.bar.tap(x);
+        }
+        on_bar
+    }
+
+    fn rack(&mut self) -> &mut dyn Rack {
+        &mut self.dock.shelf
+    }
+
+    fn sync(&mut self, ui: &Ui) -> Result<bool> {
+        self.dock.sync(ui)
+    }
+
     fn second(&mut self, ui: &Ui, load: &Load) -> Result<()> {
         self.time.clock(ui)?;
         self.rings.load(ui, load)?;
-        self.dock.refresh()?;
         self.front(ui, load)
     }
 
@@ -55,6 +72,6 @@ impl Scene for Slop {
         self.sky.pause(*cover != Cover::None);
         let visible = *cover != Cover::Fullscreen;
         self.dock.show(visible);
-        show_window(self.bar.hwnd, visible);
+        self.bar.show(visible);
     }
 }

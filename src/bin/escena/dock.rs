@@ -1,18 +1,15 @@
-//! El dock: magnificación, rebote al abrir y punto en las apps abiertas.
+//! El dock de cristal: magnificación, rebote al abrir y punto en las apps abiertas.
 
 use windows::{
-    UI::Composition::{Desktop::DesktopWindowTarget, ShapeVisual},
+    UI::Composition::{Desktop::DesktopWindowTarget, ShapeVisual, SpriteVisual, VisualCollection},
     Win32::{
         Foundation::{HWND, RECT},
-        UI::WindowsAndMessaging::*,
+        UI::{Shell::ABE_BOTTOM, WindowsAndMessaging::*},
     },
     core::Result,
 };
 
-use crate::{
-    apps::{self, App},
-    ui::*,
-};
+use crate::{apps::App, shelf::Shelf, ui::*};
 
 const ICON: f32 = 52.0;
 const GAP: f32 = 12.0;
@@ -20,12 +17,15 @@ const PAD: f32 = 16.0;
 const HEIGHT: f32 = 78.0;
 const GROW: f32 = 0.6;
 const REACH: f32 = 74.0;
-/// Espacio sobre el dock para iconos ampliados y etiquetas.
-const HEADROOM: f32 = 100.0;
+const SEPARATOR: f32 = 14.0;
+const MARGIN: f32 = 14.0;
+/// Espacio sobre el dock para iconos ampliados, etiquetas y arrastres.
+const HEADROOM: f32 = 300.0;
 const LABEL_H: f32 = 30.0;
+/// Lo más lejos que se dibuja una app arrastrada: más allá la cortaría la ventana.
+const LEASH: f32 = HEADROOM - ICON - LABEL_H - 24.0;
 
-struct Item {
-    app: App,
+pub struct Look {
     icon: Canvas,
     label: Canvas,
     label_w: f32,
@@ -33,7 +33,6 @@ struct Item {
     size: f32,
     glow: f32,
     bounce: f32,
-    open: bool,
 }
 
 pub struct Dock {
@@ -41,30 +40,28 @@ pub struct Dock {
     hwnd: HWND,
     input: HWND,
     panel: Panel,
-    items: Vec<Item>,
+    layers: VisualCollection,
+    line: SpriteVisual,
+    /// «Quitar», mientras se arrastra una app hacia fuera.
+    bin: (Canvas, f32),
+    pub shelf: Shelf<Look>,
     /// Centro horizontal en la pantalla y línea inferior del dock.
     center: f32,
     window_w: f32,
     bottom: f32,
-    cursor: Option<f32>,
+    inside: bool,
     scale: f32,
 }
 
 impl Dock {
     pub fn new(ui: &Ui, screen: RECT) -> Result<Self> {
-        let apps = apps::installed(ui.px(ICON * (1.0 + GROW)) as i32);
-        let n = apps.len() as f32;
-        let wide = n * ICON + (n - 1.0) * GAP + 2.0 * PAD + 220.0;
-        let (w, h) = (ui.px(wide), ui.px(HEADROOM + HEIGHT + 24.0));
-        let center = (screen.left + screen.right) as f32 / 2.0;
-        let bottom = screen.bottom as f32 - ui.px(14.0);
-        let top = bottom - ui.px(HEADROOM + HEIGHT);
-        let left = (center - w / 2.0).round();
+        let w = (screen.right - screen.left) as f32;
+        let bottom = screen.bottom as f32 - ui.px(MARGIN);
         let rect = RECT {
-            left: left as i32,
-            top: top as i32,
-            right: (left + w) as i32,
-            bottom: (top + h) as i32,
+            left: screen.left,
+            top: (bottom - ui.px(HEADROOM + HEIGHT)) as i32,
+            right: screen.right,
+            bottom: screen.bottom,
         };
         let hwnd = create_window(Role::Ghost, rect, true)?;
         let input = create_window(Role::DockInput, rect, true)?;
@@ -73,71 +70,14 @@ impl Dock {
         let layers = root.Children()?;
         let panel = Panel::new(ui, 100.0, ui.px(HEIGHT), ui.px(26.0), rgba(12, 14, 40, 70))?;
         layers.InsertAtTop(&panel.root)?;
+        let line = ui.solid(ui.px(1.5), ui.px(ICON * 0.7), rgba(255, 255, 255, 70))?;
+        layers.InsertAtTop(&line)?;
+        let bin = label(ui, "Quitar", rgba(200, 40, 70, 235))?;
+        layers.InsertAtTop(&bin.0.visual)?;
 
-        let mut items = Vec::new();
-        for app in apps {
-            let big = ui.px(ICON * (1.0 + GROW));
-            let icon = ui.canvas(big, big)?;
-            ui.draw(&icon, |pen| pen.image(&app.icon, big))?;
-
-            // La etiqueta se mide dibujándola una vez y después se pinta a medida.
-            let mut label_w = 0.0;
-            let probe = ui.canvas(ui.px(400.0), ui.px(LABEL_H))?;
-            ui.draw(&probe, |pen| {
-                label_w = pen.text(
-                    &app.name,
-                    0.0,
-                    10.0,
-                    13.0,
-                    600,
-                    rgba(255, 255, 255, 255),
-                    Align::Left,
-                )?;
-                Ok(())
-            })?;
-            let label_w = (label_w + ui.px(26.0)).round();
-            let label = ui.canvas(label_w, ui.px(LABEL_H))?;
-            ui.draw(&label, |pen| {
-                pen.pill(label_w, ui.px(LABEL_H), rgba(14, 16, 40, 215))?;
-                pen.text(
-                    &app.name,
-                    label_w / 2.0,
-                    ui.px(LABEL_H) / 2.0,
-                    13.0,
-                    600,
-                    rgba(255, 255, 255, 255),
-                    Align::Center,
-                )?;
-                Ok(())
-            })?;
-            label.visual.SetOpacity(0.0)?;
-
-            let dot = ui.c.CreateShapeVisual()?;
-            let d = ui.px(5.0);
-            dot.SetSize(v2(d, d))?;
-            let circle = ui.c.CreateEllipseGeometry()?;
-            circle.SetCenter(v2(d / 2.0, d / 2.0))?;
-            circle.SetRadius(v2(d / 2.0, d / 2.0))?;
-            let fill = ui.c.CreateSpriteShapeWithGeometry(&circle)?;
-            fill.SetFillBrush(&ui.c.CreateColorBrushWithColor(rgba(255, 255, 255, 230))?)?;
-            dot.Shapes()?.Append(&fill)?;
-            dot.SetOpacity(0.0)?;
-
-            layers.InsertAtTop(&icon.visual)?;
-            layers.InsertAtTop(&dot)?;
-            layers.InsertAtTop(&label.visual)?;
-            items.push(Item {
-                app,
-                icon,
-                label,
-                label_w,
-                dot,
-                size: ICON,
-                glow: 0.0,
-                bounce: 0.0,
-                open: false,
-            });
-        }
+        let start = App::start();
+        let look = Look::new(ui, &layers, &start)?;
+        let shelf = Shelf::new(ICON + GAP, SEPARATOR, vec![(start, look)]);
 
         let target = ui.attach(hwnd, &root)?;
         ui.animate_in(
@@ -146,82 +86,94 @@ impl Dock {
             v3(0.0, 0.0),
             350,
         )?;
+        let area = RECT {
+            top: screen.bottom - ui.px(HEIGHT + 2.0 * MARGIN) as i32,
+            ..screen
+        };
+        reserve(hwnd, ABE_BOTTOM, area);
         let mut dock = Self {
             _target: target,
             hwnd,
             input,
             panel,
-            items,
-            center,
+            layers,
+            line,
+            bin,
+            shelf,
+            center: (screen.left + screen.right) as f32 / 2.0,
             window_w: w,
             bottom,
-            cursor: None,
+            inside: false,
             scale: ui.scale,
         };
+        dock.sync(ui)?;
+        dock.shelf.settle();
         dock.layout()?;
         dock.place_input()?;
-        dock.refresh()?;
         dock.show(true);
         Ok(dock)
     }
 
-    /// Centro de cada icono en reposo, relativo al centro del dock, sin escalar.
-    fn rest(&self, i: usize) -> f32 {
-        (i as f32 - (self.items.len() as f32 - 1.0) / 2.0) * (ICON + GAP)
+    /// Con muchas apps, todo encoge para que el dock quepa.
+    fn zoom(&self) -> f32 {
+        let wanted = (self.shelf.rest().1 + 2.0 * PAD) * self.scale;
+        ((self.window_w - 120.0 * self.scale) / wanted).min(1.0)
     }
 
-    fn width(&self) -> f32 {
-        self.items.iter().map(|i| i.size).sum::<f32>()
-            + (self.items.len() as f32 - 1.0) * GAP
-            + 2.0 * PAD
+    pub fn sync(&mut self, ui: &Ui) -> Result<bool> {
+        let layers = &self.layers;
+        let changed = self
+            .shelf
+            .sync(|app| Look::new(ui, layers, app), |look| look.remove(layers))?;
+        if changed {
+            self.place_input()?;
+        }
+        Ok(changed)
     }
 
-    fn hovered(&self) -> Option<usize> {
-        let x = self.cursor?;
-        (0..self.items.len()).find(|&i| (x - self.rest(i)).abs() <= (ICON + GAP) / 2.0)
-    }
-
-    pub fn pointer(&mut self, screen_x: Option<f32>) -> Result<()> {
-        let entered = self.cursor.is_none() != screen_x.is_none();
+    pub fn pointer(&mut self, at: Option<(f32, f32)>) -> Result<()> {
         // La anchura crece alrededor del cursor: se deshace esa expansión para que el
         // icono señalado sea siempre el que está debajo.
-        self.cursor = screen_x.map(|x| {
-            let ratio = (self.width() - 2.0 * PAD) / (self.items.len() as f32 * (ICON + GAP) - GAP);
-            (x - self.center) / self.scale / ratio
-        });
-        if entered { self.place_input() } else { Ok(()) }
-    }
-
-    pub fn click(&mut self) {
-        if let Some(i) = self.hovered()
-            && self.items[i].app.activate()
-        {
-            self.items[i].bounce = 1.0;
-        }
-    }
-
-    pub fn refresh(&mut self) -> Result<()> {
-        let open = apps::open_windows();
-        for item in &mut self.items {
-            item.open = item.app.window(&open).is_some();
-            item.dot.SetOpacity(if item.open { 1.0 } else { 0.0 })?;
+        let ratio = self.shelf.arrange(|i| i.view.size + GAP).1 / self.shelf.rest().1;
+        let s = self.scale * self.zoom();
+        let middle = self.bottom - (HEIGHT / 2.0) * s;
+        self.shelf.point(at.map(|(x, y)| {
+            let x = (x - self.center) / s / ratio;
+            (x, (middle - y) / s)
+        }));
+        if self.inside != at.is_some() {
+            self.inside = at.is_some();
+            self.place_input()?;
         }
         Ok(())
     }
 
+    pub fn click(&mut self) {
+        if let Some((i, true)) = self.shelf.click() {
+            self.shelf.items[i].view.bounce = 1.0;
+        }
+    }
+
     /// Un fotograma. Devuelve si todavía hay algo moviéndose.
     pub fn tick(&mut self, dt: f32) -> Result<bool> {
-        let hovered = self.hovered();
         let follow = 1.0 - (-dt * 20.0).exp();
-        let mut moving = false;
-        for i in 0..self.items.len() {
-            let near = self
-                .cursor
-                .map_or(0.0, |x| (-((x - self.rest(i)) / REACH).powi(2)).exp());
-            let item = &mut self.items[i];
+        let mut moving = self.shelf.tick(follow);
+        if let Some(item) = self.shelf.just_lifted() {
+            // Por encima de sus vecinas mientras se arrastra.
+            self.layers.Remove(&item.view.icon.visual)?;
+            self.layers.InsertAtTop(&item.view.icon.visual)?;
+        }
+        let hovered = self.shelf.hovered();
+        let dragging = self.shelf.dragging();
+        let (centers, _) = self.shelf.rest();
+        let cursor = self.shelf.cursor_along().filter(|_| !dragging);
+        for (i, item) in self.shelf.items.iter_mut().enumerate() {
+            let near = cursor.map_or(0.0, |x| (-((x - centers[i]) / REACH).powi(2)).exp());
+            let look = &mut item.view;
+            let glow = hovered == Some(i) && !dragging;
             for (value, target, small) in [
-                (&mut item.size, ICON * (1.0 + GROW * near), 0.05),
-                (&mut item.glow, (hovered == Some(i)) as u8 as f32, 0.01),
+                (&mut look.size, ICON * (1.0 + GROW * near), 0.05),
+                (&mut look.glow, glow as u8 as f32, 0.01),
             ] {
                 *value += (target - *value) * follow;
                 if (target - *value).abs() > small {
@@ -230,8 +182,8 @@ impl Dock {
                     *value = target
                 }
             }
-            if item.bounce > 0.0 {
-                item.bounce = (item.bounce - dt / 1.6).max(0.0);
+            if look.bounce > 0.0 {
+                look.bounce = (look.bounce - dt / 1.6).max(0.0);
                 moving = true;
             }
         }
@@ -240,41 +192,75 @@ impl Dock {
     }
 
     fn layout(&mut self) -> Result<()> {
-        let s = self.scale;
-        let width = self.width() * s;
-        let left = (self.window_w - width) / 2.0;
+        let s = self.scale * self.zoom();
+        let (centers, length) = self.shelf.arrange(|i| i.view.size + GAP);
+        let width = (length - GAP + 2.0 * PAD) * s;
+        let middle = self.window_w / 2.0;
+        let base = (HEADROOM + HEIGHT) * self.scale;
         self.panel.resize(width, HEIGHT * s)?;
-        self.panel.root.SetOffset(v3(left, HEADROOM * s))?;
-        let floor = (HEADROOM + HEIGHT - 14.0) * s;
-        let mut x = left + PAD * s;
-        for item in &self.items {
-            let size = item.size * s;
+        self.panel
+            .root
+            .SetOffset(v3(middle - width / 2.0, base - HEIGHT * s))?;
+        let floor = base - 14.0 * s;
+        let held = self.shelf.held();
+        for (i, (item, x)) in self.shelf.items.iter().zip(&centers).enumerate() {
+            let look = &item.view;
+            let size = look.size * s;
+            let x = middle + x * s;
             let hop =
-                (item.bounce * std::f32::consts::PI * 3.0).sin().abs() * item.bounce * 26.0 * s;
-            item.icon.visual.SetSize(v2(size, size))?;
-            item.icon.visual.SetOffset(v3(x, floor - size - hop))?;
-            item.dot
-                .SetOffset(v3((x + size / 2.0 - 2.5 * s).round(), floor + 5.0 * s))?;
-            item.label.visual.SetOpacity(item.glow)?;
-            item.label.visual.SetOffset(v3(
-                (x + (size - item.label_w) / 2.0).round(),
-                floor - size - (LABEL_H + 6.0 + 4.0 * item.glow) * s,
+                (look.bounce * std::f32::consts::PI * 3.0).sin().abs() * look.bounce * 26.0 * s;
+            let top = floor - size - hop - item.away.min(LEASH) * s;
+            let leaving = held == Some((i, true));
+            look.icon.visual.SetSize(v2(size, size))?;
+            look.icon.visual.SetOffset(v3(x - size / 2.0, top))?;
+            look.icon
+                .visual
+                .SetOpacity(if leaving { 0.55 } else { 1.0 })?;
+            look.dot
+                .SetOpacity(if item.open() && held.is_none_or(|h| h.0 != i) {
+                    1.0
+                } else {
+                    0.0
+                })?;
+            look.dot
+                .SetOffset(v3((x - 2.5 * self.scale).round(), floor + 5.0 * s))?;
+            look.label.visual.SetOpacity(look.glow)?;
+            look.label.visual.SetOffset(v3(
+                (x - look.label_w / 2.0).round(),
+                floor - size - (LABEL_H + 6.0 + 4.0 * look.glow) * self.scale,
             ))?;
-            x += size + GAP * s;
+            if leaving {
+                self.bin.0.visual.SetOffset(v3(
+                    (x - self.bin.1 / 2.0).round(),
+                    top - (LABEL_H + 8.0) * self.scale,
+                ))?;
+            }
         }
-        Ok(())
+        let leaving = held.is_some_and(|h| h.1);
+        self.bin
+            .0
+            .visual
+            .SetOpacity(if leaving { 1.0 } else { 0.0 })?;
+
+        let first = self.shelf.first_running();
+        let line = self.shelf.items.get(first).filter(|_| first > 0);
+        if let Some(item) = line {
+            let edge = centers[first] - item.shift - (item.view.size + GAP + SEPARATOR) / 2.0;
+            self.line
+                .SetOffset(v3((middle + edge * s).round(), floor - ICON * 0.85 * s))?;
+        }
+        self.line.SetOpacity(if line.is_some() { 1.0 } else { 0.0 })
     }
 
     /// La zona que recibe el ratón: justa en reposo, más alta con iconos ampliados.
     fn place_input(&self) -> Result<()> {
-        let s = self.scale;
-        let n = self.items.len() as f32;
-        let (extra_w, extra_h) = if self.cursor.is_some() {
+        let s = self.scale * self.zoom();
+        let (extra_w, extra_h) = if self.inside {
             (90.0, 30.0)
         } else {
             (0.0, 0.0)
         };
-        let w = (n * ICON + (n - 1.0) * GAP + 2.0 * PAD + extra_w) * s;
+        let w = (self.shelf.rest().1 - GAP + 2.0 * PAD + extra_w) * s;
         let h = (HEIGHT + extra_h) * s;
         // SAFETY: ventana de este hilo.
         unsafe {
@@ -294,4 +280,82 @@ impl Dock {
         show_window(self.hwnd, visible);
         show_window(self.input, visible);
     }
+}
+
+impl Look {
+    fn new(ui: &Ui, layers: &VisualCollection, app: &App) -> Result<Self> {
+        let big = ui.px(ICON * (1.0 + GROW));
+        let icon = ui.canvas(big, big)?;
+        ui.draw(&icon, |pen| match &app.icon {
+            Some(pixels) => pen.image(pixels, big),
+            // Inicio: cuatro ventanitas sobre una placa clara.
+            None => {
+                pen.round(0.0, 0.0, big, big, big * 0.24, rgba(255, 255, 255, 60))?;
+                let (side, gap) = (big * 0.22, big * 0.07);
+                let first = (big - 2.0 * side - gap) / 2.0;
+                for (i, color) in [
+                    rgba(126, 231, 255, 255),
+                    rgba(255, 158, 214, 255),
+                    rgba(196, 170, 255, 255),
+                    rgba(255, 255, 255, 255),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let x = first + (i % 2) as f32 * (side + gap);
+                    let y = first + (i / 2) as f32 * (side + gap);
+                    pen.round(x, y, side, side, side * 0.3, color)?;
+                }
+                Ok(())
+            }
+        })?;
+        let (label, label_w) = label(ui, &app.name, rgba(14, 16, 40, 215))?;
+
+        let dot = ui.c.CreateShapeVisual()?;
+        let d = ui.px(5.0);
+        dot.SetSize(v2(d, d))?;
+        let circle = ui.c.CreateEllipseGeometry()?;
+        circle.SetCenter(v2(d / 2.0, d / 2.0))?;
+        circle.SetRadius(v2(d / 2.0, d / 2.0))?;
+        let fill = ui.c.CreateSpriteShapeWithGeometry(&circle)?;
+        fill.SetFillBrush(&ui.c.CreateColorBrushWithColor(rgba(255, 255, 255, 230))?)?;
+        dot.Shapes()?.Append(&fill)?;
+        dot.SetOpacity(0.0)?;
+
+        layers.InsertAtTop(&icon.visual)?;
+        layers.InsertAtTop(&dot)?;
+        layers.InsertAtTop(&label.visual)?;
+        Ok(Self {
+            icon,
+            label,
+            label_w,
+            dot,
+            // Aparece creciendo.
+            size: ICON * 0.3,
+            glow: 0.0,
+            bounce: 0.0,
+        })
+    }
+
+    fn remove(self, layers: &VisualCollection) {
+        // Si ya no está en el árbol, no hay nada que quitar.
+        let _ = layers.Remove(&self.icon.visual);
+        let _ = layers.Remove(&self.dot);
+        let _ = layers.Remove(&self.label.visual);
+    }
+}
+
+/// Píldora con texto, a la medida. Empieza invisible.
+fn label(ui: &Ui, text: &str, back: windows::UI::Color) -> Result<(Canvas, f32)> {
+    let white = rgba(255, 255, 255, 255);
+    let w = (ui.measure(text, 13.0, 600, Face::Sans)? + ui.px(26.0)).round();
+    let h = ui.px(LABEL_H);
+    let canvas = ui.canvas(w, h)?;
+    ui.draw(&canvas, |pen| {
+        pen.pill(w, h, back)?;
+        pen.text(text, w / 2.0, h / 2.0, 13.0, 600, white, Align::Center)?;
+        Ok(())
+    })?;
+    canvas.visual.SetOpacity(0.0)?;
+    Ok((canvas, w))
 }

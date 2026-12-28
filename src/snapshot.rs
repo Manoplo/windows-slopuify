@@ -192,8 +192,7 @@ fn verify<'a>(
 
 /// `%LOCALAPPDATA%\Slopuify\snapshot.json`
 fn snapshot_file() -> Result<PathBuf, String> {
-    let base = std::env::var_os("LOCALAPPDATA").ok_or("no se encuentra %LOCALAPPDATA%")?;
-    Ok(PathBuf::from(base).join("Slopuify").join("snapshot.json"))
+    system::data_file("snapshot.json")
 }
 
 fn read(file: &Path) -> Result<Snapshot, String> {

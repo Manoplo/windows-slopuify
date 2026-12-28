@@ -4,7 +4,10 @@
 use windows::{
     UI::{
         Color,
-        Composition::{AnimationIterationBehavior, Desktop::DesktopWindowTarget, SpriteVisual},
+        Composition::{
+            AnimationIterationBehavior, Desktop::DesktopWindowTarget, SpriteVisual,
+            VisualCollection,
+        },
     },
     Win32::{
         Foundation::{HWND, RECT},
@@ -19,6 +22,7 @@ use crate::{
     Cover, Scene,
     apps::{self, App},
     hud::{Load, clock},
+    shelf::{Rack, Shelf},
     ui::*,
 };
 
@@ -36,9 +40,15 @@ const RAIL: f32 = 84.0;
 const ICON: f32 = 36.0;
 const STEP: f32 = 62.0;
 const LABEL_H: f32 = 40.0;
+/// Ancho de la zona de etiquetas, y hasta dónde sigue al ratón una app arrastrada.
+const LABELS_W: f32 = 480.0;
+const LEASH: f32 = LABELS_W - 180.0;
+const SEPARATOR: f32 = 18.0;
+/// Lo que ocupan la marca de arriba y el reloj de abajo.
+const HEAD: f32 = 110.0;
+const FOOT: f32 = 160.0;
 
-struct Item {
-    app: App,
+struct Look {
     printed: Canvas,
     color: Canvas,
     mark: SpriteVisual,
@@ -48,20 +58,22 @@ struct Item {
     /// Altura de la marca de tinta del borde.
     ink: f32,
     nudge: f32,
-    open: bool,
-    front: bool,
 }
 
 pub struct Clay {
     _targets: [DesktopWindowTarget; 3],
     rail: HWND,
     labels: HWND,
-    items: Vec<Item>,
+    layers: VisualCollection,
+    label_layers: VisualCollection,
+    rule: SpriteVisual,
+    /// La app arrastrada, que sigue al ratón fuera del carril.
+    floating: SpriteVisual,
+    bin: Canvas,
+    shelf: Shelf<Look>,
     foot: Canvas,
     text: Canvas,
-    first_y: f32,
     screen: RECT,
-    cursor: Option<f32>,
     scale: f32,
     shown: (String, String),
 }
@@ -81,7 +93,7 @@ impl Clay {
             Role::Ghost,
             RECT {
                 left: area.right,
-                right: area.right + ui.px(340.0) as i32,
+                right: area.right + ui.px(LABELS_W) as i32,
                 ..screen
             },
             true,
@@ -90,12 +102,14 @@ impl Clay {
         let layers = root.Children()?;
         let sheet = ui.solid(width, height, CARD)?;
         layers.InsertAtTop(&sheet)?;
-        let rule = ui.solid(ui.px(1.0), height, RULE)?;
-        rule.SetOffset(v3(width - ui.px(1.0), 0.0))?;
+        let edge = ui.solid(ui.px(1.0), height, RULE)?;
+        edge.SetOffset(v3(width - ui.px(1.0), 0.0))?;
+        layers.InsertAtTop(&edge)?;
+        let rule = ui.solid(width * 0.4, ui.px(1.0), RULE)?;
         layers.InsertAtTop(&rule)?;
 
         // Marca propia: una S de imprenta y un punto de arcilla.
-        let head = ui.canvas(width, ui.px(110.0))?;
+        let head = ui.canvas(width, ui.px(HEAD))?;
         ui.draw(&head, |pen| {
             let at = v2(width / 2.0 - ui.px(4.0), ui.px(52.0));
             let w = pen.serif("S", at, 46.0, 600, INK, Align::Center)?;
@@ -108,57 +122,17 @@ impl Clay {
             pen.curve(&dot, true, 0.0, CLAY)
         })?;
         layers.InsertAtTop(&head.visual)?;
-        let foot = ui.canvas(width, ui.px(120.0))?;
-        foot.visual.SetOffset(v3(0.0, height - ui.px(120.0)))?;
+        let foot = ui.canvas(width, ui.px(FOOT))?;
+        foot.visual.SetOffset(v3(0.0, height - ui.px(FOOT)))?;
         layers.InsertAtTop(&foot.visual)?;
 
         let label_root = ui.c.CreateContainerVisual()?;
-        let apps = apps::installed(ui.px(ICON * 2.0) as i32);
-        let first_y = (height - (apps.len() as f32 - 1.0) * ui.px(STEP)) / 2.0;
-        let mut items = Vec::new();
-        for app in apps {
-            let side = ui.px(ICON);
-            let printed = ui.canvas(side, side)?;
-            let ink = app.icon.printed([38, 36, 32], [250, 249, 245]);
-            ui.draw(&printed, |pen| pen.image(&ink, side))?;
-            let color = ui.canvas(side, side)?;
-            ui.draw(&color, |pen| pen.image(&app.icon, side))?;
-            let mark = ui.solid(ui.px(5.0), 0.0, CLAY)?;
-
-            let mut text_w = 0.0;
-            let probe = ui.canvas(ui.px(320.0), ui.px(LABEL_H))?;
-            ui.draw(&probe, |pen| {
-                text_w = pen.serif(&app.name, v2(0.0, 10.0), 19.0, 500, INK, Align::Left)?;
-                Ok(())
-            })?;
-            let (w, h) = ((text_w + ui.px(34.0)).round(), ui.px(LABEL_H));
-            let label = ui.canvas(w, h)?;
-            ui.draw(&label, |pen| {
-                pen.rect(0.0, 0.0, w, h, INK)?;
-                pen.rect(0.0, 0.0, ui.px(5.0), h, CLAY)?;
-                let at = v2(ui.px(19.0), h / 2.0);
-                pen.serif(&app.name, at, 19.0, 500, PAPER, Align::Left)?;
-                Ok(())
-            })?;
-            label.visual.SetOpacity(0.0)?;
-
-            for v in [&printed.visual, &color.visual, &mark] {
-                layers.InsertAtTop(v)?;
-            }
-            label_root.Children()?.InsertAtTop(&label.visual)?;
-            items.push(Item {
-                app,
-                printed,
-                color,
-                mark,
-                label,
-                glow: 0.0,
-                ink: 0.0,
-                nudge: 0.0,
-                open: false,
-                front: false,
-            });
-        }
+        let label_layers = label_root.Children()?;
+        let bin = tag(ui, "Quitar", CLAY)?;
+        label_layers.InsertAtTop(&bin.visual)?;
+        let floating = ui.c.CreateSpriteVisual()?;
+        floating.SetOpacity(0.0)?;
+        label_layers.InsertAtTop(&floating)?;
 
         let targets = [
             page_target,
@@ -173,73 +147,199 @@ impl Clay {
             _targets: targets,
             rail,
             labels,
-            items,
+            layers,
+            label_layers,
+            rule,
+            floating,
+            bin,
+            shelf: Shelf::new(STEP, SEPARATOR, Vec::new()),
             foot,
             text,
-            first_y,
             screen,
-            cursor: None,
             scale: ui.scale,
             shown: Default::default(),
         };
-        clay.refresh();
+        clay.sync(ui)?;
+        clay.shelf.settle();
         clay.layout()?;
         Ok(clay)
     }
 
-    fn hovered(&self) -> Option<usize> {
-        let step = STEP * self.scale;
-        let y = self.cursor? - self.screen.top as f32 - self.first_y + step / 2.0;
-        let i = (y / step).floor();
-        (i >= 0.0 && (i as usize) < self.items.len()).then_some(i as usize)
-    }
-
-    /// Devuelve si ha cambiado algo que haya que animar.
-    fn refresh(&mut self) -> bool {
-        let open = apps::open_windows();
-        let front = apps::front();
-        let mut changed = false;
-        for item in &mut self.items {
-            let window = item.app.window(&open);
-            let now = (window.is_some(), item.app.owns(&open, front));
-            changed |= now != (item.open, item.front);
-            (item.open, item.front) = now;
-        }
-        changed
+    /// Centro de la balda en la pantalla, entre la marca y el reloj, y cuánto encoge
+    /// si no cabe.
+    fn frame(&self) -> (f32, f32) {
+        let height = (self.screen.bottom - self.screen.top) as f32 / self.scale;
+        let room = height - HEAD - FOOT;
+        let zoom = (room / self.shelf.rest().1.max(1.0)).min(1.0);
+        ((HEAD + room / 2.0) * self.scale, zoom)
     }
 
     fn layout(&self) -> Result<()> {
         let s = self.scale;
-        for (i, item) in self.items.iter().enumerate() {
-            let y = self.first_y + i as f32 * STEP * s;
-            let x = (RAIL - ICON) / 2.0 * s + (item.glow * 4.0 + item.nudge * 8.0) * s;
-            let at = v3(x, y - ICON / 2.0 * s);
-            item.printed.visual.SetOffset(at)?;
-            item.color.visual.SetOffset(at)?;
-            item.color.visual.SetOpacity(item.glow)?;
-            item.mark.SetSize(v2(5.0 * s, item.ink * s))?;
-            item.mark.SetOffset(v3(0.0, y - item.ink * s / 2.0))?;
-            item.label.visual.SetOpacity(item.glow)?;
-            item.label.visual.SetOffset(v3(
-                (10.0 - 22.0 * (1.0 - item.glow)) * s,
+        let (middle, zoom) = self.frame();
+        let (centers, _) = self.shelf.rest();
+        let held = self.shelf.held();
+        let icon = ICON * zoom.max(0.6) * s;
+        for (i, (item, center)) in self.shelf.items.iter().zip(&centers).enumerate() {
+            let look = &item.view;
+            let y = middle + center * zoom * s;
+            let x = (RAIL * s - icon) / 2.0
+                + (look.glow * 4.0 + look.nudge * 8.0 + item.away.min(LEASH)) * s;
+            let at = v3(x, y - icon / 2.0);
+            for v in [&look.printed.visual, &look.color.visual] {
+                v.SetSize(v2(icon, icon))?;
+                v.SetOffset(at)?;
+            }
+            let lifted = held.is_some_and(|h| h.0 == i);
+            look.color
+                .visual
+                .SetOpacity(if lifted { 1.0 } else { look.glow })?;
+            look.mark.SetSize(v2(5.0 * s, look.ink * zoom * s))?;
+            look.mark
+                .SetOffset(v3(0.0, y - look.ink * zoom * s / 2.0))?;
+            look.label.visual.SetOpacity(look.glow)?;
+            look.label.visual.SetOffset(v3(
+                (10.0 - 22.0 * (1.0 - look.glow)) * s,
                 (y - LABEL_H / 2.0 * s).round(),
             ))?;
+            if lifted {
+                // La misma imagen en la ventana de al lado: el carril la recorta.
+                self.floating.SetBrush(&look.color.visual.Brush()?)?;
+                self.floating.SetSize(v2(icon, icon))?;
+                self.floating.SetOffset(v3(at.x - RAIL * s, at.y))?;
+                self.bin
+                    .visual
+                    .SetOffset(v3(at.x - RAIL * s + icon + 12.0 * s, y - LABEL_H / 2.0 * s))?;
+            }
         }
-        Ok(())
+        let leaving = held.is_some_and(|h| h.1);
+        self.floating.SetOpacity(match held {
+            Some((_, true)) => 0.55,
+            Some(_) => 1.0,
+            None => 0.0,
+        })?;
+        self.bin
+            .visual
+            .SetOpacity(if leaving { 1.0 } else { 0.0 })?;
+        let first = self.shelf.first_running();
+        let line = self.shelf.items.get(first).filter(|_| first > 0);
+        if let Some(item) = line {
+            let y = centers[first] - item.shift - (STEP + SEPARATOR) / 2.0;
+            self.rule.SetOffset(v3(
+                (RAIL * 0.3 * s).round(),
+                (middle + y * zoom * s).round(),
+            ))?;
+        }
+        self.rule.SetOpacity(if line.is_some() { 1.0 } else { 0.0 })
     }
+}
+
+impl Look {
+    fn new(
+        ui: &Ui,
+        layers: &VisualCollection,
+        labels: &VisualCollection,
+        app: &App,
+    ) -> Result<Self> {
+        let side = ui.px(ICON);
+        let printed = ui.canvas(side, side)?;
+        let color = ui.canvas(side, side)?;
+        if let Some(icon) = &app.icon {
+            let ink = icon.printed([38, 36, 32], [250, 249, 245]);
+            ui.draw(&printed, |pen| pen.image(&ink, side))?;
+            ui.draw(&color, |pen| pen.image(icon, side))?;
+        }
+        let mark = ui.solid(ui.px(5.0), 0.0, CLAY)?;
+        let label = tag(ui, &app.name, INK)?;
+        for v in [&printed.visual, &color.visual, &mark] {
+            layers.InsertAtTop(v)?;
+        }
+        labels.InsertAtBottom(&label.visual)?;
+        Ok(Self {
+            printed,
+            color,
+            mark,
+            label,
+            glow: 0.0,
+            ink: 0.0,
+            nudge: 0.0,
+        })
+    }
+
+    fn remove(self, layers: &VisualCollection, labels: &VisualCollection) {
+        // Si ya no está en el árbol, no hay nada que quitar.
+        for v in [&self.printed.visual, &self.color.visual, &self.mark] {
+            let _ = layers.Remove(v);
+        }
+        let _ = labels.Remove(&self.label.visual);
+    }
+}
+
+/// Etiqueta de imprenta, a la medida del texto. Empieza invisible.
+fn tag(ui: &Ui, text: &str, back: Color) -> Result<Canvas> {
+    let w = (ui.measure(text, 19.0, 500, Face::Serif)? + ui.px(34.0)).round();
+    let h = ui.px(LABEL_H);
+    let canvas = ui.canvas(w, h)?;
+    ui.draw(&canvas, |pen| {
+        pen.rect(0.0, 0.0, w, h, back)?;
+        pen.rect(0.0, 0.0, ui.px(5.0), h, CLAY)?;
+        pen.serif(
+            text,
+            v2(ui.px(19.0), h / 2.0),
+            19.0,
+            500,
+            PAPER,
+            Align::Left,
+        )?;
+        Ok(())
+    })?;
+    canvas.visual.SetOpacity(0.0)?;
+    Ok(canvas)
 }
 
 impl Scene for Clay {
     fn pointer(&mut self, at: Option<(f32, f32)>) -> Result<()> {
-        self.cursor = at.map(|p| p.1);
+        let (middle, zoom) = self.frame();
+        let s = self.scale;
+        let (left, top) = (self.screen.left as f32, self.screen.top as f32);
+        self.shelf
+            .point(at.map(|(x, y)| ((y - top - middle) / (zoom * s), (x - left) / s - RAIL / 2.0)));
         Ok(())
     }
 
     fn click(&mut self) {
-        if let Some(i) = self.hovered() {
-            self.items[i].app.activate();
-            self.items[i].nudge = 1.0;
+        if let Some((i, _)) = self.shelf.click() {
+            self.shelf.items[i].view.nudge = 1.0;
         }
+    }
+
+    /// La marca abre Inicio; al pie, los símbolos abren red y volumen, y el reloj,
+    /// las notificaciones.
+    fn tap(&mut self, _: f32, y: f32) -> bool {
+        let from_top = (y - self.screen.top as f32) / self.scale;
+        let from_bottom = (self.screen.bottom as f32 - y) / self.scale;
+        if from_top < HEAD {
+            apps::press_with_win(None);
+        } else if from_bottom < FOOT - 50.0 {
+            apps::press_with_win(Some(b'N'));
+        } else if from_bottom < FOOT {
+            apps::press_with_win(Some(b'A'));
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn rack(&mut self) -> &mut dyn Rack {
+        &mut self.shelf
+    }
+
+    fn sync(&mut self, ui: &Ui) -> Result<bool> {
+        let (layers, labels) = (&self.layers, &self.label_layers);
+        self.shelf.sync(
+            |app| Look::new(ui, layers, labels, app),
+            |look| look.remove(layers, labels),
+        )
     }
 
     fn second(&mut self, ui: &Ui, load: &Load) -> Result<()> {
@@ -247,13 +347,37 @@ impl Scene for Clay {
         let now = unsafe { GetLocalTime() };
         let c = clock();
         if self.shown.0 != c.time {
-            let (w, h) = (ui.px(RAIL), ui.px(120.0));
+            let (w, h) = (ui.px(RAIL), ui.px(FOOT));
             ui.draw(&self.foot, |pen| {
-                pen.rect(w * 0.3, ui.px(8.0), w * 0.4, ui.px(1.0), RULE)?;
+                pen.rect(w * 0.3, ui.px(4.0), w * 0.4, ui.px(1.0), RULE)?;
+                let at = v2(w / 2.0, ui.px(28.0));
+                pen.write(
+                    "\u{E701} \u{E767}",
+                    at,
+                    16.0,
+                    400,
+                    FADED,
+                    Align::Center,
+                    Face::Icons,
+                )?;
                 let (hour, minute) = c.time.split_once(':').unwrap_or_default();
                 let mid = w / 2.0;
-                pen.serif(hour, v2(mid, h * 0.36), 32.0, 600, INK, Align::Center)?;
-                pen.serif(minute, v2(mid, h * 0.64), 32.0, 400, CLAY, Align::Center)?;
+                pen.serif(
+                    hour,
+                    v2(mid, h - ui.px(77.0)),
+                    32.0,
+                    600,
+                    INK,
+                    Align::Center,
+                )?;
+                pen.serif(
+                    minute,
+                    v2(mid, h - ui.px(43.0)),
+                    32.0,
+                    400,
+                    CLAY,
+                    Align::Center,
+                )?;
                 Ok(())
             })?;
             self.shown.0 = c.time.clone();
@@ -303,28 +427,31 @@ impl Scene for Clay {
         Ok(())
     }
 
-    fn wants_tick(&mut self) -> bool {
-        self.refresh()
-    }
-
     fn tick(&mut self, dt: f32) -> Result<bool> {
-        let hovered = self.hovered();
         // Más seco que el cristal: llega y se para, sin rebote.
         let follow = 1.0 - (-dt * 26.0).exp();
-        let mut moving = false;
-        for (i, item) in self.items.iter_mut().enumerate() {
-            let over = hovered == Some(i);
-            let ink = match (item.front, over, item.open) {
+        let mut moving = self.shelf.tick(follow);
+        if let Some(item) = self.shelf.just_lifted() {
+            // Por encima de sus vecinas mientras se arrastra.
+            self.layers.Remove(&item.view.color.visual)?;
+            self.layers.InsertAtTop(&item.view.color.visual)?;
+        }
+        let hovered = self.shelf.hovered();
+        let dragging = self.shelf.dragging();
+        for (i, item) in self.shelf.items.iter_mut().enumerate() {
+            let over = hovered == Some(i) && !dragging;
+            let ink = match (item.front, over, item.open()) {
+                _ if dragging && hovered == Some(i) => 0.0,
                 (true, _, _) => 34.0,
                 (_, true, _) => 20.0,
                 (_, _, true) => 7.0,
                 _ => 0.0,
             };
-            let glow = if over { 1.0 } else { 0.0 };
+            let look = &mut item.view;
             for (value, target, small) in [
-                (&mut item.glow, glow, 0.005),
-                (&mut item.ink, ink, 0.1),
-                (&mut item.nudge, 0.0, 0.01),
+                (&mut look.glow, over as u8 as f32, 0.005),
+                (&mut look.ink, ink, 0.1),
+                (&mut look.nudge, 0.0, 0.01),
             ] {
                 *value += (target - *value) * follow;
                 if (target - *value).abs() > small {
@@ -460,7 +587,7 @@ fn page(ui: &Ui, screen: RECT) -> Result<(DesktopWindowTarget, Canvas)> {
     ui.fade_in(&line.visual.cast()?, 800, 700)?;
 
     let text = ui.canvas(ui.px(1000.0), ui.px(340.0))?;
-    let at = v3(ui.px(RAIL + 110.0), (h * 0.5 - ui.px(190.0)).round());
+    let at = v3(ui.px(RAIL + 150.0), (h * 0.5 - ui.px(190.0)).round());
     layers.InsertAtTop(&text.visual)?;
     ui.animate_in(&text.visual.cast()?, v3(at.x, at.y + ui.px(40.0)), at, 300)?;
 

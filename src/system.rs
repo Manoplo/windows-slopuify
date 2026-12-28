@@ -3,7 +3,7 @@
 //! Solo se escribe en `HKEY_CURRENT_USER`: no hace falta ser administrador y nada
 //! afecta a otros usuarios del PC.
 
-use std::io;
+use std::{io, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 use windows::{
@@ -23,6 +23,21 @@ use windows::{
 };
 
 const WALLPAPER_CHARS: usize = 1024;
+
+/// Un archivo en `%LOCALAPPDATA%\Slopuify`. `SLOPUIFY_DATA` usa otra carpeta, para
+/// probar sin tocar los datos reales.
+pub fn data_file(name: &str) -> Result<PathBuf, String> {
+    let folder = match std::env::var_os("SLOPUIFY_DATA") {
+        Some(folder) => PathBuf::from(folder),
+        None => {
+            PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("no se encuentra %LOCALAPPDATA%")?)
+                .join("Slopuify")
+        }
+    };
+    std::fs::create_dir_all(&folder)
+        .map_err(|e| format!("no se pudo crear {}: {e}", folder.display()))?;
+    Ok(folder.join(name))
+}
 
 /// Ruta del fondo actual. Vacía si no hay imagen (color sólido).
 pub fn current_wallpaper() -> io::Result<String> {
