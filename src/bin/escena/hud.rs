@@ -8,7 +8,7 @@ use windows::{
             SystemInformation::{GetLocalTime, GlobalMemoryStatusEx, MEMORYSTATUSEX},
             Threading::GetSystemTimes,
         },
-        UI::{Shell::*, WindowsAndMessaging::*},
+        UI::Shell::ABE_TOP,
     },
     core::{HSTRING, Interface, Result},
 };
@@ -124,13 +124,12 @@ impl Bar {
         root.Children()?.InsertAtTop(&panel.root)?;
         let target = ui.attach(hwnd, &root)?;
         ui.animate_in(&root.cast()?, v3(0.0, -ui.px(80.0)), v3(0.0, 0.0), 150)?;
-        if !offscreen() {
-            reserve_top(hwnd, screen, (top + h) as i32 - screen.top)?;
-        }
-        // SAFETY: ventana de este hilo.
-        unsafe {
-            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        }
+        let area = RECT {
+            bottom: (top + h) as i32,
+            ..screen
+        };
+        reserve(hwnd, ABE_TOP, area);
+        show_window(hwnd, true);
         Ok(Self {
             _target: target,
             hwnd,
@@ -205,37 +204,6 @@ impl Bar {
             Ok(())
         })
     }
-}
-
-/// Mecanismo oficial de Windows para barras: las ventanas maximizadas respetan el hueco.
-fn reserve_top(hwnd: HWND, screen: RECT, height: i32) -> Result<()> {
-    let mut data = APPBARDATA {
-        cbSize: size_of::<APPBARDATA>() as u32,
-        hWnd: hwnd,
-        uCallbackMessage: WM_APP + 9,
-        uEdge: ABE_TOP,
-        rc: RECT {
-            bottom: screen.top + height,
-            ..screen
-        },
-        ..Default::default()
-    };
-    // SAFETY: `data` está completo y vive durante las llamadas.
-    unsafe {
-        SHAppBarMessage(ABM_NEW, &mut data);
-        SHAppBarMessage(ABM_SETPOS, &mut data);
-    }
-    Ok(())
-}
-
-pub fn release_top(hwnd: HWND) {
-    let mut data = APPBARDATA {
-        cbSize: size_of::<APPBARDATA>() as u32,
-        hWnd: hwnd,
-        ..Default::default()
-    };
-    // SAFETY: igual que arriba.
-    unsafe { SHAppBarMessage(ABM_REMOVE, &mut data) };
 }
 
 pub struct Widget {
@@ -343,22 +311,6 @@ impl Widget {
         })?;
         self.shown = key;
         Ok(())
-    }
-}
-
-/// Por detrás de todas las ventanas, pero delante de lo que se mande atrás después.
-fn to_back(hwnd: HWND) -> Result<()> {
-    // SAFETY: ventana de este hilo.
-    unsafe {
-        SetWindowPos(
-            hwnd,
-            Some(HWND_BOTTOM),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        )
     }
 }
 

@@ -1,0 +1,21 @@
+{
+  "$schema": "../theme.schema.json",
+  "version": 1,
+  "name": "Clay",
+  "wallpaper": "wallpaper.png",
+  "windows": {
+    "mode": "light",
+    "transparency": false,
+    "accent": "#C6613F",
+    "titleBar": { "background": "#F0EEE6", "text": "#141413", "border": "#D97757" }
+  },
+  "dock": {
+    "width": 560,
+    "height": 76,
+    "radius": 0,
+    "bottomGap": 0,
+    "shadow": { "blur": 0, "offsetY": 0, "color": "#00000000" },
+    "tint": { "top": "#F0EEE6FF", "bottom": "#F0EEE6FF" },
+    "edge": { "width": 1, "top": "#DAD7CBFF", "bottom": "#DAD7CBFF" }
+  }
+}

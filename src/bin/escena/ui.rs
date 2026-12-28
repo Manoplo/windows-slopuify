@@ -3,6 +3,8 @@
 use std::{cell::RefCell, collections::VecDeque, sync::LazyLock};
 
 use slopuify::theme::{Dock as Style, Rgba};
+
+use crate::apps::Pixels;
 use windows::{
     Foundation::{Size, TimeSpan},
     Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat},
@@ -18,12 +20,13 @@ use windows::{
             Direct3D11::*,
             DirectWrite::*,
             Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute},
-            Dxgi::IDXGIDevice,
+            Dxgi::{Common::DXGI_FORMAT_B8G8R8A8_UNORM, IDXGIDevice},
         },
         System::{LibraryLoader::GetModuleHandleW, WinRT::Composition::*},
         UI::{
             Controls::WM_MOUSELEAVE,
             Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent},
+            Shell::{ABM_NEW, ABM_REMOVE, ABM_SETPOS, APPBARDATA, SHAppBarMessage},
             WindowsAndMessaging::*,
         },
     },
@@ -31,13 +34,13 @@ use windows::{
 };
 use windows_numerics::{Matrix3x2, Vector2, Vector3};
 
-pub fn v2(x: f32, y: f32) -> Vector2 {
+pub const fn v2(x: f32, y: f32) -> Vector2 {
     Vector2 { x, y }
 }
 pub fn v3(x: f32, y: f32) -> Vector3 {
     Vector3 { x, y, z: 0.0 }
 }
-pub fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color {
+pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color {
     Color {
         A: a,
         R: r,
@@ -50,9 +53,11 @@ pub fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color {
 /// Windows nunca nos llama en mitad de un cambio.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Event {
-    DockMove(f32),
+    DockMove(f32, f32),
     DockLeave,
-    DockClick(f32),
+    DockClick(f32, f32),
+    Menu,
+    Swap,
     Second,
     Foreground,
     Themed,
@@ -86,9 +91,83 @@ pub enum Role {
     /// Se puede arrastrar.
     Widget,
     Plain,
+    /// Nunca se ve: recibe el temporizador y los avisos, y sobrevive a las escenas.
+    Control,
 }
 
 pub const WM_THEMED: u32 = WM_APP + 2;
+/// Solo para pruebas: cambiar de escena sin abrir el menú.
+pub const WM_SWAP: u32 = WM_APP + 3;
+
+thread_local! {
+    /// Ventanas de la escena actual y si reservan hueco en la pantalla.
+    static WINDOWS: RefCell<Vec<(HWND, bool)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Cierra todo lo que se ve de la escena actual.
+pub fn destroy_windows() {
+    for (hwnd, reserved) in WINDOWS.take() {
+        // SAFETY: ventanas creadas en este hilo y retiradas ya de la lista.
+        unsafe {
+            if reserved {
+                SHAppBarMessage(ABM_REMOVE, &mut appbar(hwnd));
+            }
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+}
+
+pub fn show_window(hwnd: HWND, visible: bool) {
+    // SAFETY: un hwnd caducado solo hace fallar la llamada.
+    unsafe {
+        let _ = ShowWindow(hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
+    }
+}
+
+/// Por detrás de todas las ventanas, pero delante de lo que se mande atrás después.
+pub fn to_back(hwnd: HWND) -> Result<()> {
+    // SAFETY: ventana de este hilo.
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            Some(HWND_BOTTOM),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        )
+    }
+}
+
+fn appbar(hwnd: HWND) -> APPBARDATA {
+    APPBARDATA {
+        cbSize: size_of::<APPBARDATA>() as u32,
+        hWnd: hwnd,
+        ..Default::default()
+    }
+}
+
+/// Mecanismo oficial de Windows para barras: las ventanas maximizadas respetan el hueco.
+pub fn reserve(hwnd: HWND, edge: u32, area: RECT) {
+    if offscreen() {
+        return;
+    }
+    let mut data = appbar(hwnd);
+    data.uCallbackMessage = WM_APP + 9;
+    data.uEdge = edge;
+    data.rc = area;
+    // SAFETY: `data` está completo y vive durante las llamadas.
+    unsafe {
+        SHAppBarMessage(ABM_NEW, &mut data);
+        SHAppBarMessage(ABM_SETPOS, &mut data);
+    }
+    WINDOWS.with_borrow_mut(|list| {
+        for w in list.iter_mut().filter(|w| w.0 == hwnd) {
+            w.1 = true;
+        }
+    });
+}
 
 pub fn create_window(role: Role, r: RECT, topmost: bool) -> Result<HWND> {
     let class = w!("SlopuifyEscena");
@@ -125,6 +204,9 @@ pub fn create_window(role: Role, r: RECT, topmost: bool) -> Result<HWND> {
             None,
         )?;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, role as isize);
+        if role != Role::Control {
+            WINDOWS.with_borrow_mut(|list| list.push((hwnd, false)));
+        }
         if role == Role::Ghost {
             SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)?;
         }
@@ -136,6 +218,7 @@ pub fn create_window(role: Role, r: RECT, topmost: bool) -> Result<HWND> {
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let x = (lp.0 & 0xFFFF) as i16 as f32;
+    let y = ((lp.0 >> 16) & 0xFFFF) as i16 as f32;
     // SAFETY: hwnd es válido durante la llamada.
     unsafe {
         let role = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
@@ -152,13 +235,16 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 if !offscreen() {
                     let _ = TrackMouseEvent(&mut track);
                 }
-                push(Event::DockMove(x + left(hwnd)));
+                let (left, top) = corner(hwnd);
+                push(Event::DockMove(x + left, y + top));
             }
             WM_MOUSELEAVE => push(Event::DockLeave),
             WM_LBUTTONUP if role == Role::DockInput as isize => {
-                push(Event::DockClick(x + left(hwnd)))
+                let (left, top) = corner(hwnd);
+                push(Event::DockClick(x + left, y + top));
             }
-            WM_RBUTTONUP if role == Role::DockInput as isize => push(Event::Quit),
+            WM_RBUTTONUP if role == Role::DockInput as isize => push(Event::Menu),
+            WM_SWAP => push(Event::Swap),
             WM_CLOSE | WM_ENDSESSION => push(Event::Quit),
             WM_TIMER => push(Event::Second),
             WM_THEMED => push(Event::Themed),
@@ -168,11 +254,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     LRESULT(0)
 }
 
-fn left(hwnd: HWND) -> f32 {
+fn corner(hwnd: HWND) -> (f32, f32) {
     let mut r = RECT::default();
     // SAFETY: `r` es un RECT válido.
     let _ = unsafe { GetWindowRect(hwnd, &mut r) };
-    r.left as f32
+    (r.left as f32, r.top as f32)
 }
 
 /// Todo lo necesario para crear visuales y pintar en ellos.
@@ -228,6 +314,13 @@ impl Ui {
         Ok(target)
     }
 
+    pub fn solid(&self, w: f32, h: f32, c: Color) -> Result<SpriteVisual> {
+        let v = self.c.CreateSpriteVisual()?;
+        v.SetSize(v2(w, h))?;
+        v.SetBrush(&self.c.CreateColorBrushWithColor(c)?)?;
+        Ok(v)
+    }
+
     /// Un `<canvas>`: visual con textura propia. El tamaño va en píxeles reales.
     pub fn canvas(&self, w: f32, h: f32) -> Result<Canvas> {
         let surface = self.graphics.CreateDrawingSurface(
@@ -281,6 +374,7 @@ impl Ui {
         slide.SetDuration(ms(850))?;
         slide.SetDelayTime(ms(delay))?;
         slide.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
+        visual.SetOffset(to)?;
         visual.StartAnimation(&HSTRING::from("Offset"), &slide)?;
         self.fade_in(visual, delay, 450)
     }
@@ -315,6 +409,13 @@ pub struct Canvas {
 }
 
 #[derive(Clone, Copy)]
+pub enum Face {
+    Sans,
+    Serif,
+    SerifItalic,
+}
+
+#[derive(Clone, Copy)]
 pub enum Align {
     Left,
     Center,
@@ -341,14 +442,19 @@ impl Pen<'_> {
         unsafe { self.dc.CreateSolidColorBrush(&color, None) }
     }
 
-    fn layout(&self, s: &str, size: f32, weight: i32) -> Result<IDWriteTextLayout> {
+    fn layout(&self, s: &str, size: f32, weight: i32, face: Face) -> Result<IDWriteTextLayout> {
+        let (family, style) = match face {
+            Face::Sans => (w!("Segoe UI Variable Display"), DWRITE_FONT_STYLE_NORMAL),
+            Face::Serif => (w!("Sitka Display"), DWRITE_FONT_STYLE_NORMAL),
+            Face::SerifItalic => (w!("Sitka Display"), DWRITE_FONT_STYLE_ITALIC),
+        };
         // SAFETY: el texto se copia dentro de la maquetación.
         unsafe {
             let format = self.text.CreateTextFormat(
-                w!("Segoe UI Variable Display"),
+                family,
                 None,
                 DWRITE_FONT_WEIGHT(weight),
-                DWRITE_FONT_STYLE_NORMAL,
+                style,
                 DWRITE_FONT_STRETCH_NORMAL,
                 size * self.scale,
                 w!("es-es"),
@@ -357,6 +463,18 @@ impl Pen<'_> {
             let wide: Vec<u16> = s.encode_utf16().collect();
             self.text.CreateTextLayout(&wide, &format, 4000.0, 1000.0)
         }
+    }
+
+    pub fn serif(
+        &self,
+        s: &str,
+        at: Vector2,
+        size: f32,
+        weight: i32,
+        c: Color,
+        align: Align,
+    ) -> Result<f32> {
+        self.write(s, at, size, weight, c, align, Face::Serif)
     }
 
     /// Texto centrado en vertical sobre `y`. Todo en píxeles reales salvo `size`.
@@ -370,7 +488,21 @@ impl Pen<'_> {
         c: Color,
         align: Align,
     ) -> Result<f32> {
-        let layout = self.layout(s, size, weight)?;
+        self.write(s, v2(x, y), size, weight, c, align, Face::Sans)
+    }
+
+    pub fn write(
+        &self,
+        s: &str,
+        at: Vector2,
+        size: f32,
+        weight: i32,
+        c: Color,
+        align: Align,
+        face: Face,
+    ) -> Result<f32> {
+        let (x, y) = (at.x, at.y);
+        let layout = self.layout(s, size, weight, face)?;
         let mut m = DWRITE_TEXT_METRICS::default();
         // SAFETY: `m` es válido y el layout vive durante el dibujo.
         unsafe {
@@ -401,6 +533,113 @@ impl Pen<'_> {
         };
         // SAFETY: la geometría vive durante la llamada.
         unsafe { self.dc.FillRoundedRectangle(&r, &self.brush(c)?) };
+        Ok(())
+    }
+
+    pub fn rect(&self, x: f32, y: f32, w: f32, h: f32, c: Color) -> Result<()> {
+        let r = D2D_RECT_F {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        // SAFETY: el rectángulo vive durante la llamada.
+        unsafe { self.dc.FillRectangle(&r, &self.brush(c)?) };
+        Ok(())
+    }
+
+    /// Curva suave que pasa por todos los puntos. Rellena si es cerrada; si no, traza.
+    pub fn curve(&self, points: &[Vector2], closed: bool, thick: f32, c: Color) -> Result<()> {
+        let n = points.len() as i32;
+        let at = |i: i32| {
+            points[if closed {
+                i.rem_euclid(n)
+            } else {
+                i.clamp(0, n - 1)
+            } as usize]
+        };
+        // SAFETY: la geometría se cierra antes de dibujarla.
+        unsafe {
+            let factory = self.d2d.GetFactory()?;
+            let path = factory.CreatePathGeometry()?;
+            let sink = path.Open()?;
+            let begin = if closed {
+                D2D1_FIGURE_BEGIN_FILLED
+            } else {
+                D2D1_FIGURE_BEGIN_HOLLOW
+            };
+            sink.BeginFigure(at(0), begin);
+            for i in 0..(if closed { n } else { n - 1 }) {
+                // Catmull-Rom convertida a Bézier.
+                let (a, b, c, d) = (at(i - 1), at(i), at(i + 1), at(i + 2));
+                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                    point1: v2(b.x + (c.x - a.x) / 6.0, b.y + (c.y - a.y) / 6.0),
+                    point2: v2(c.x - (d.x - b.x) / 6.0, c.y - (d.y - b.y) / 6.0),
+                    point3: c,
+                });
+            }
+            sink.EndFigure(if closed {
+                D2D1_FIGURE_END_CLOSED
+            } else {
+                D2D1_FIGURE_END_OPEN
+            });
+            sink.Close()?;
+            let brush = self.brush(c)?;
+            if closed {
+                self.dc.FillGeometry(&path, &brush, None);
+            } else {
+                let round = factory.CreateStrokeStyle(
+                    &D2D1_STROKE_STYLE_PROPERTIES {
+                        startCap: D2D1_CAP_STYLE_ROUND,
+                        endCap: D2D1_CAP_STYLE_ROUND,
+                        ..Default::default()
+                    },
+                    None,
+                )?;
+                self.dc.DrawGeometry(&path, &brush, thick, &round);
+            }
+        }
+        Ok(())
+    }
+
+    /// Imagen BGRA cuadrada, ajustada a `side` píxeles.
+    pub fn image(&self, pixels: &Pixels, side: f32) -> Result<()> {
+        let size = pixels.size;
+        let format = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            ..Default::default()
+        };
+        let dest = D2D_RECT_F {
+            left: 0.0,
+            top: 0.0,
+            right: side,
+            bottom: side,
+        };
+        // SAFETY: `data` contiene size × size píxeles de 4 bytes.
+        unsafe {
+            let bitmap = self.dc.CreateBitmap(
+                D2D_SIZE_U {
+                    width: size,
+                    height: size,
+                },
+                Some(pixels.data.as_ptr().cast()),
+                size * 4,
+                &format,
+            )?;
+            self.dc.DrawBitmap(
+                &bitmap,
+                Some(&dest),
+                1.0,
+                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                None,
+                None,
+            );
+        }
         Ok(())
     }
 

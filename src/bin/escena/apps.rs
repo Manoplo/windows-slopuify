@@ -150,11 +150,38 @@ pub struct Window {
     exe: String,
 }
 
+impl Pixels {
+    /// La misma imagen impresa en una sola tinta, de `ink` a `paper` según la luz.
+    pub fn printed(&self, ink: [u8; 3], paper: [u8; 3]) -> Self {
+        let mut data = self.data.clone();
+        for [b, g, r, a] in data.as_chunks_mut::<4>().0 {
+            // Colores y opacidad van multiplicados; aquí todo se mantiene así.
+            let light = (*r as f32 * 0.30 + *g as f32 * 0.59 + *b as f32 * 0.11) / 255.0;
+            let alpha = *a as f32 / 255.0;
+            for (channel, i) in [(r, 0), (g, 1), (b, 2)] {
+                let v = ink[i] as f32 * (alpha - light) + paper[i] as f32 * light;
+                *channel = v.clamp(0.0, *a as f32) as u8;
+            }
+        }
+        Self {
+            size: self.size,
+            data,
+        }
+    }
+}
+
 impl App {
     pub fn window<'a>(&self, open: &'a [Window]) -> Option<&'a Window> {
-        open.iter().find(|w| {
-            (!w.id.is_empty() && w.id == self.id) || (!self.exe.is_empty() && w.exe == self.exe)
-        })
+        open.iter().find(|w| self.matches(w))
+    }
+
+    fn matches(&self, w: &Window) -> bool {
+        (!w.id.is_empty() && w.id == self.id) || (!self.exe.is_empty() && w.exe == self.exe)
+    }
+
+    /// Si la ventana `hwnd` es de esta app.
+    pub fn owns(&self, open: &[Window], hwnd: HWND) -> bool {
+        open.iter().any(|w| w.hwnd == hwnd && self.matches(w))
     }
 
     /// Abre la app, la trae al frente o la minimiza si ya lo estaba.

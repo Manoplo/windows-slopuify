@@ -113,6 +113,11 @@ pub fn restore() -> Result<String, String> {
     Ok("restaurado: Windows está como antes del tema".into())
 }
 
+/// Si hay un tema aplicado que se pueda deshacer.
+pub fn is_active() -> bool {
+    snapshot_file().is_ok_and(|file| file.exists())
+}
+
 /// Colores de barra del tema activo, si hay uno.
 pub fn active_title_bar() -> Option<TitleBar> {
     read(&snapshot_file().ok()?).ok()?.title_bar

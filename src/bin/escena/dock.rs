@@ -4,10 +4,6 @@ use windows::{
     UI::Composition::{Desktop::DesktopWindowTarget, ShapeVisual},
     Win32::{
         Foundation::{HWND, RECT},
-        Graphics::{
-            Direct2D::{Common::*, *},
-            Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
-        },
         UI::WindowsAndMessaging::*,
     },
     core::Result,
@@ -42,7 +38,7 @@ struct Item {
 
 pub struct Dock {
     _target: DesktopWindowTarget,
-    pub hwnd: HWND,
+    hwnd: HWND,
     input: HWND,
     panel: Panel,
     items: Vec<Item>,
@@ -82,45 +78,7 @@ impl Dock {
         for app in apps {
             let big = ui.px(ICON * (1.0 + GROW));
             let icon = ui.canvas(big, big)?;
-            ui.draw(&icon, |pen| {
-                let size = app.icon.size;
-                let format = D2D1_BITMAP_PROPERTIES1 {
-                    pixelFormat: D2D1_PIXEL_FORMAT {
-                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                    },
-                    dpiX: 96.0,
-                    dpiY: 96.0,
-                    ..Default::default()
-                };
-                let dest = D2D_RECT_F {
-                    left: 0.0,
-                    top: 0.0,
-                    right: big,
-                    bottom: big,
-                };
-                // SAFETY: `data` contiene size × size píxeles de 4 bytes.
-                unsafe {
-                    let bitmap = pen.dc.CreateBitmap(
-                        D2D_SIZE_U {
-                            width: size,
-                            height: size,
-                        },
-                        Some(app.icon.data.as_ptr().cast()),
-                        size * 4,
-                        &format,
-                    )?;
-                    pen.dc.DrawBitmap(
-                        &bitmap,
-                        Some(&dest),
-                        1.0,
-                        D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-                        None,
-                        None,
-                    );
-                }
-                Ok(())
-            })?;
+            ui.draw(&icon, |pen| pen.image(&app.icon, big))?;
 
             // La etiqueta se mide dibujándola una vez y después se pinta a medida.
             let mut label_w = 0.0;
@@ -203,11 +161,7 @@ impl Dock {
         dock.layout()?;
         dock.place_input()?;
         dock.refresh()?;
-        // SAFETY: ventanas de este hilo.
-        unsafe {
-            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            let _ = ShowWindow(input, SW_SHOWNOACTIVATE);
-        }
+        dock.show(true);
         Ok(dock)
     }
 
@@ -337,11 +291,7 @@ impl Dock {
     }
 
     pub fn show(&self, visible: bool) {
-        for hwnd in [self.hwnd, self.input] {
-            // SAFETY: ventanas de este hilo.
-            unsafe {
-                let _ = ShowWindow(hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
-            }
-        }
+        show_window(self.hwnd, visible);
+        show_window(self.input, visible);
     }
 }
