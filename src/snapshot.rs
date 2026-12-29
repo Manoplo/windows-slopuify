@@ -90,9 +90,6 @@ pub fn apply(theme_file: &Path, theme: &Theme) -> Result<String, String> {
     if let Some(bar) = &snapshot.title_bar {
         let painted = titlebars::paint_all(bar);
         report.push(format!("ventanas pintadas: {painted}"));
-        if !titlebars::notify_app(true) {
-            report.push("abre slopuify.exe para pintar también las ventanas nuevas".into());
-        }
     }
     if rotates {
         report.push(
@@ -118,6 +115,18 @@ pub fn is_active() -> bool {
     snapshot_file().is_ok_and(|file| file.exists())
 }
 
+/// El fondo que tenía el usuario: el guardado si un tema lo ha cambiado; si no, el actual.
+pub fn own_wallpaper() -> Option<PathBuf> {
+    let saved = snapshot_file()
+        .ok()
+        .and_then(|file| read(&file).ok())
+        .and_then(|s| s.original_wallpaper);
+    saved
+        .or_else(|| system::current_wallpaper().ok())
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+}
+
 /// Colores de barra del tema activo, si hay uno.
 pub fn active_title_bar() -> Option<TitleBar> {
     read(&snapshot_file().ok()?).ok()?.title_bar
@@ -140,8 +149,6 @@ fn change_windows(settings: &[colors::Setting], wallpaper: Option<&str>) -> Resu
 }
 
 fn undo(snapshot: &Snapshot) -> Result<(), String> {
-    // La app deja de pintar antes de que despintemos, para no pisarnos.
-    titlebars::notify_app(false);
     titlebars::reset_all();
 
     // Un fallo suelto no impide reponer el resto; `verify` dirá qué falta.

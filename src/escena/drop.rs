@@ -11,7 +11,7 @@ use windows::{
     core::{Ref, Result, implement},
 };
 
-use crate::ui::{Event, push};
+use super::ui::{Event, push};
 
 thread_local! {
     static DROPPED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };

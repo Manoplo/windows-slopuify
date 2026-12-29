@@ -1,16 +1,24 @@
 //! Lo común a todas las piezas: ventanas, dibujo en texturas y superficies.
 
-use std::{cell::RefCell, collections::VecDeque, sync::LazyLock};
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    mem::ManuallyDrop,
+    os::windows::ffi::OsStringExt,
+    path::PathBuf,
+    sync::LazyLock,
+};
 
 use slopuify::{
     session, snapshot, taskbar,
     theme::{Align, Edge, Enter, Material, Rgb, Rgba, Side, Surface, TextStyle},
 };
 
-use crate::{apps::Pixels, drop};
+use super::{apps::Pixels, drop};
 use windows::{
     Foundation::{Size, TimeSpan},
     Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat},
+    System::DispatcherQueueController,
     UI::{
         Color,
         Composition::{Desktop::DesktopWindowTarget, *},
@@ -24,16 +32,22 @@ use windows::{
             DirectWrite::*,
             Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute},
             Dxgi::{Common::DXGI_FORMAT_B8G8R8A8_UNORM, IDXGIDevice},
+            Imaging::IWICBitmap,
         },
-        System::{LibraryLoader::GetModuleHandleW, WinRT::Composition::*},
+        System::{
+            DataExchange::COPYDATASTRUCT,
+            LibraryLoader::GetModuleHandleW,
+            WinRT::{Composition::*, *},
+        },
         UI::{
             Controls::WM_MOUSELEAVE,
+            HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
             Input::KeyboardAndMouse::{
                 ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
             },
             Shell::{
                 ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_NEW, ABM_REMOVE, ABM_SETPOS,
-                APPBARDATA, SHAppBarMessage,
+                APPBARDATA, SHAppBarMessage, SHCreateMemStream,
             },
             WindowsAndMessaging::*,
         },
@@ -90,8 +104,10 @@ pub enum Event {
     Display,
     ShellBack,
     Menu,
-    /// Montar el tema con ese número en la lista de `themes`; `None`, el siguiente.
-    Swap(Option<usize>),
+    /// Montar el siguiente tema de la lista.
+    Swap,
+    /// Montar el tema que espera en `take_wanted`.
+    Open,
     Second,
     Foreground,
     Themed,
@@ -106,6 +122,33 @@ pub fn push(e: Event) {
 }
 pub fn next_event() -> Option<Event> {
     EVENTS.with_borrow_mut(|q| q.pop_front())
+}
+
+thread_local! {
+    static WANTED: Cell<Option<PathBuf>> = const { Cell::new(None) };
+}
+/// Pide montar un tema. Si se piden varios seguidos, solo cuenta el último.
+pub fn want(file: PathBuf) {
+    WANTED.set(Some(file));
+    push(Event::Open);
+}
+pub fn take_wanted() -> Option<PathBuf> {
+    WANTED.take()
+}
+
+/// Lo primero de cada proceso con ventanas: píxeles reales, y una cola en este hilo para
+/// el compositor.
+pub fn start_thread() -> Result<DispatcherQueueController> {
+    // SAFETY: arranque estándar, antes de crear ninguna ventana.
+    unsafe {
+        // Si no, Windows estira la imagen y sale borrosa.
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })
+    }
 }
 
 /// `ESCENA_PRUEBA=1`: dibuja fuera de la pantalla y no toca Windows, para revisar el
@@ -315,7 +358,24 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_RBUTTONUP if role == Role::DockInput as isize || role == Role::Tap as isize => {
                 push(Event::Menu)
             }
-            WM_SWAP => push(Event::Swap(None)),
+            WM_SWAP => push(Event::Swap),
+            WM_COPYDATA if role == Role::Control as isize => {
+                let data = &*(lp.0 as *const COPYDATASTRUCT);
+                if data.dwData != session::OPEN_THEME || data.lpData.is_null() {
+                    return LRESULT(0);
+                }
+                // Byte a byte: nadie garantiza que venga alineado.
+                let bytes =
+                    std::slice::from_raw_parts(data.lpData.cast::<u8>(), data.cbData as usize);
+                let path: Vec<u16> = bytes
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|b| u16::from_le_bytes(*b))
+                    .collect();
+                want(std::ffi::OsString::from_wide(&path).into());
+                return LRESULT(1);
+            }
             // Windows se apaga y no espera al bucle principal: se restaura aquí mismo.
             WM_ENDSESSION if role == Role::Control as isize && wp.0 != 0 => {
                 if !offscreen() {
@@ -444,6 +504,7 @@ impl Ui {
                 d2d: &self.d2d,
                 font: &self.font,
                 scale: self.scale,
+                base: Matrix3x2::translation(origin.x as f32, origin.y as f32),
             });
             interop.EndDraw()?;
             result
@@ -452,11 +513,7 @@ impl Ui {
 
     /// Anchura de un texto en píxeles reales.
     pub fn measure(&self, s: &str, style: &TextStyle) -> Result<f32> {
-        let layout = text_layout(&self.text, s, style, &self.font, self.scale)?;
-        let mut m = DWRITE_TEXT_METRICS::default();
-        // SAFETY: `m` es local.
-        unsafe { layout.GetMetrics(&mut m)? };
-        Ok(m.width)
+        width(&text_layout(&self.text, s, style, &self.font, self.scale)?)
     }
 
     /// Coloca una pieza en `to`, con la entrada que pida el tema.
@@ -530,7 +587,16 @@ pub struct Pen<'a> {
     text: &'a IDWriteFactory,
     d2d: &'a ID2D1Device,
     font: &'a str,
-    scale: f32,
+    pub scale: f32,
+    /// Dónde cae el punto (0, 0) de este lápiz dentro de la textura.
+    base: Matrix3x2,
+}
+
+fn width(layout: &IDWriteTextLayout) -> Result<f32> {
+    let mut m = DWRITE_TEXT_METRICS::default();
+    // SAFETY: `m` es local.
+    unsafe { layout.GetMetrics(&mut m)? };
+    Ok(m.width)
 }
 
 fn text_layout(
@@ -563,17 +629,275 @@ fn text_layout(
     }
 }
 
+fn color_f(c: Color) -> D2D1_COLOR_F {
+    let f = |v: u8| v as f32 / 255.0;
+    D2D1_COLOR_F {
+        r: f(c.R),
+        g: f(c.G),
+        b: f(c.B),
+        a: f(c.A),
+    }
+}
+
 impl Pen<'_> {
-    fn brush(&self, c: Color) -> Result<ID2D1SolidColorBrush> {
-        let f = |v: u8| v as f32 / 255.0;
-        let color = D2D1_COLOR_F {
-            r: f(c.R),
-            g: f(c.G),
-            b: f(c.B),
-            a: f(c.A),
+    pub fn px(&self, v: f32) -> f32 {
+        (v * self.scale).round()
+    }
+
+    pub fn measure(&self, s: &str, style: &TextStyle) -> Result<f32> {
+        width(&text_layout(self.text, s, style, self.font, self.scale)?)
+    }
+
+    /// Dibuja en píxeles lógicos dentro de una zona que empieza en `at`, encogida `zoom`.
+    pub fn zoomed(
+        &self,
+        at: Vector2,
+        zoom: f32,
+        font: &str,
+        f: impl FnOnce(&Pen) -> Result<()>,
+    ) -> Result<()> {
+        let b = self.base;
+        let base = Matrix3x2 {
+            m11: b.m11 * zoom,
+            m12: 0.0,
+            m21: 0.0,
+            m22: b.m22 * zoom,
+            m31: b.m31 + at.x * b.m11,
+            m32: b.m32 + at.y * b.m22,
         };
+        // SAFETY: `dc` está dibujando mientras exista el lápiz.
+        unsafe { self.dc.SetTransform(&base) };
+        let result = f(&Pen {
+            font,
+            scale: 1.0,
+            base,
+            ..*self
+        });
+        // SAFETY: igual que arriba.
+        unsafe { self.dc.SetTransform(&b) };
+        result
+    }
+
+    /// Todo lo que pinte `f` se recorta con esa forma.
+    pub fn clipped(&self, shape: &ID2D1Geometry, f: impl FnOnce() -> Result<()>) -> Result<()> {
+        let far = 1e6;
+        let mut layer = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: D2D_RECT_F {
+                left: -far,
+                top: -far,
+                right: far,
+                bottom: far,
+            },
+            geometricMask: ManuallyDrop::new(Some(shape.clone())),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: 1.0,
+            ..Default::default()
+        };
+        // SAFETY: cada PushLayer lleva su PopLayer; la forma se suelta una sola vez.
+        unsafe {
+            self.dc.PushLayer(&layer, None);
+            let result = f();
+            self.dc.PopLayer();
+            ManuallyDrop::drop(&mut layer.geometricMask);
+            result
+        }
+    }
+
+    /// Polígono con un radio por esquina.
+    pub fn polygon(&self, points: &[Vector2], radii: &[f32]) -> Result<ID2D1Geometry> {
+        let n = points.len();
+        // SAFETY: la geometría se cierra antes de devolverla.
+        unsafe {
+            let path = self.d2d.GetFactory()?.CreatePathGeometry()?;
+            let sink = path.Open()?;
+            for (i, p) in points.iter().enumerate() {
+                let toward = |q: Vector2| {
+                    let (x, y) = (q.x - p.x, q.y - p.y);
+                    let long = x.hypot(y).max(0.001);
+                    let part = (radii[i] / long).min(0.5);
+                    v2(p.x + x * part, p.y + y * part)
+                };
+                let start = toward(points[(i + n - 1) % n]);
+                if i == 0 {
+                    sink.BeginFigure(start, D2D1_FIGURE_BEGIN_FILLED);
+                } else {
+                    sink.AddLine(start);
+                }
+                sink.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT {
+                    point1: *p,
+                    point2: toward(points[(i + 1) % n]),
+                });
+            }
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.Close()?;
+            path.cast()
+        }
+    }
+
+    /// Degradado de `from` a `to`, con los colores a la misma distancia.
+    pub fn gradient(&self, from: Vector2, to: Vector2, colors: &[Color]) -> Result<ID2D1Brush> {
+        let last = (colors.len() - 1).max(1) as f32;
+        let stops: Vec<_> = colors
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (i as f32 / last, *c))
+            .collect();
+        // SAFETY: los puntos viven durante la llamada.
+        unsafe {
+            self.dc
+                .CreateLinearGradientBrush(
+                    &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                        startPoint: from,
+                        endPoint: to,
+                    },
+                    None,
+                    &self.stops(&stops)?,
+                )?
+                .cast()
+        }
+    }
+
+    unsafe fn stops(&self, stops: &[(f32, Color)]) -> Result<ID2D1GradientStopCollection> {
+        let stops: Vec<_> = stops
+            .iter()
+            .map(|(position, c)| D2D1_GRADIENT_STOP {
+                position: *position,
+                color: color_f(*c),
+            })
+            .collect();
+        // SAFETY: Windows copia la lista. La versión con un solo espacio de color es la
+        // que usa también el compositor.
+        unsafe {
+            self.dc
+                .cast::<ID2D1RenderTarget>()?
+                .CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+        }
+    }
+
+    /// Mancha redonda que se desvanece hacia fuera.
+    pub fn glow(&self, at: Vector2, radius: f32, stops: &[(f32, Color)]) -> Result<()> {
+        // SAFETY: los puntos y la elipse viven durante las llamadas.
+        unsafe {
+            let brush = self.dc.CreateRadialGradientBrush(
+                &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                    center: at,
+                    gradientOriginOffset: v2(0.0, 0.0),
+                    radiusX: radius,
+                    radiusY: radius,
+                },
+                None,
+                &self.stops(stops)?,
+            )?;
+            let area = D2D1_ELLIPSE {
+                point: at,
+                radiusX: radius,
+                radiusY: radius,
+            };
+            self.dc.FillEllipse(&area, &brush);
+        }
+        Ok(())
+    }
+
+    pub fn ink(&self, c: Color) -> Result<ID2D1Brush> {
+        self.brush(c)?.cast()
+    }
+
+    pub fn fill(&self, shape: &ID2D1Geometry, brush: &ID2D1Brush) {
+        // SAFETY: los dos viven durante la llamada.
+        unsafe { self.dc.FillGeometry(shape, brush, None) };
+    }
+
+    pub fn outline(&self, shape: &ID2D1Geometry, brush: &ID2D1Brush, thick: f32) {
+        // SAFETY: los dos viven durante la llamada.
+        unsafe { self.dc.DrawGeometry(shape, brush, thick, None) };
+    }
+
+    /// Una superficie del tema, sin desenfocar lo de detrás: para miniaturas.
+    pub fn surface(
+        &self,
+        at: Vector2,
+        size: Vector2,
+        surface: &Surface,
+        material: &Material,
+        flush: Option<Side>,
+    ) -> Result<()> {
+        let (x, y, w, h) = (at.x, at.y, size.x, size.y);
+        let corners = [v2(x, y), v2(x + w, y), v2(x + w, y + h), v2(x, y + h)];
+        let shape = self.polygon(&corners, &[surface.radius; 4])?;
+        if let Some(shade) = surface.shade {
+            self.fill(&shape, &self.ink(shade.into())?);
+        }
+        let tint =
+            |top: Rgba, bottom: Rgba| self.gradient(at, v2(x, y + h), &[top.into(), bottom.into()]);
+        self.fill(&shape, &tint(material.fill.top, material.fill.bottom)?);
+        let Some(edge) = material.edge.as_ref().filter(|e| e.width > 0.0) else {
+            return Ok(());
+        };
+        let t = edge.width;
+        let color = edge.top.into();
+        match flush {
+            None => self.outline(&shape, &tint(edge.top, edge.bottom)?, t),
+            Some(Side::Left) => self.rect(x + w - t, y, t, h, color)?,
+            Some(Side::Right) => self.rect(x, y, t, h, color)?,
+            Some(Side::Top) => self.rect(x, y + h - t, w, t, color)?,
+            Some(Side::Bottom) => self.rect(x, y, w, t, color)?,
+        }
+        Ok(())
+    }
+
+    /// Una foto que llena la zona, recortada por donde sobre.
+    pub fn photo(&self, image: &IWICBitmap, at: Vector2, size: Vector2) -> Result<()> {
+        // SAFETY: los rectángulos viven durante las llamadas.
+        unsafe {
+            let bitmap = self.dc.CreateBitmapFromWicBitmap(image, None)?;
+            let real = bitmap.GetSize();
+            let zoom = (size.x / real.width).max(size.y / real.height);
+            let (w, h) = (size.x / zoom, size.y / zoom);
+            let (left, top) = ((real.width - w) / 2.0, (real.height - h) / 2.0);
+            self.dc.DrawBitmap(
+                &bitmap,
+                Some(&D2D_RECT_F {
+                    left: at.x,
+                    top: at.y,
+                    right: at.x + size.x,
+                    bottom: at.y + size.y,
+                }),
+                1.0,
+                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                Some(&D2D_RECT_F {
+                    left,
+                    top,
+                    right: left + w,
+                    bottom: top + h,
+                }),
+                None,
+            );
+        }
+        Ok(())
+    }
+
+    /// Un SVG cuadrado, de `drawn` unidades de lado, a `side` píxeles.
+    pub fn svg(&self, source: &str, drawn: f32, at: Vector2, side: f32) -> Result<()> {
+        self.zoomed(at, side / drawn, self.font, |pen| {
+            // SAFETY: Windows copia el texto del SVG.
+            unsafe {
+                let dc: ID2D1DeviceContext5 = pen.dc.cast()?;
+                let stream = SHCreateMemStream(Some(source.as_bytes()))
+                    .ok_or_else(|| windows::core::Error::from(E_OUTOFMEMORY))?;
+                let size = D2D_SIZE_F {
+                    width: drawn,
+                    height: drawn,
+                };
+                dc.DrawSvgDocument(&dc.CreateSvgDocument(&stream, size)?);
+            }
+            Ok(())
+        })
+    }
+
+    fn brush(&self, c: Color) -> Result<ID2D1SolidColorBrush> {
         // SAFETY: el color vive durante la llamada.
-        unsafe { self.dc.CreateSolidColorBrush(&color, None) }
+        unsafe { self.dc.CreateSolidColorBrush(&color_f(c), None) }
     }
 
     /// Texto centrado en vertical sobre `at.y`. Devuelve su anchura.
@@ -681,7 +1005,7 @@ impl Pen<'_> {
     }
 
     /// Imagen BGRA cuadrada, ajustada a `side` píxeles.
-    pub fn image(&self, pixels: &Pixels, side: f32) -> Result<()> {
+    pub fn image(&self, pixels: &Pixels, at: Vector2, side: f32) -> Result<()> {
         let size = pixels.size;
         let format = D2D1_BITMAP_PROPERTIES1 {
             pixelFormat: D2D1_PIXEL_FORMAT {
@@ -693,10 +1017,10 @@ impl Pen<'_> {
             ..Default::default()
         };
         let dest = D2D_RECT_F {
-            left: 0.0,
-            top: 0.0,
-            right: side,
-            bottom: side,
+            left: at.x,
+            top: at.y,
+            right: at.x + side,
+            bottom: at.y + side,
         };
         // SAFETY: `data` contiene size × size píxeles de 4 bytes.
         unsafe {

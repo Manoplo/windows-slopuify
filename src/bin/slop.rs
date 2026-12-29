@@ -42,7 +42,7 @@ fn main() -> ExitCode {
             .map_err(|e| e.to_string())
             .and_then(|theme| snapshot::apply(Path::new(path), &theme))
             .map(|msg| println!("{msg}")),
-        ["restore"] => restore(),
+        ["restore"] => session::restore_windows().map(|msg| println!("{msg}")),
         ["dock", rest @ ..] => dock(rest),
         ["barra"] => hide_for(30),
         ["barra", secs] => match secs.parse() {
@@ -72,18 +72,6 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
-}
-
-fn restore() -> Result<(), String> {
-    let closed = session::close_app();
-    let pending = taskbar::is_pending();
-    // Siempre: aunque no conste nada, que la barra quede a la vista.
-    taskbar::restore()?;
-    if snapshot::is_active() || !(closed || pending) {
-        return snapshot::restore().map(|msg| println!("{msg}"));
-    }
-    println!("restaurado: Windows está como antes del tema");
-    Ok(())
 }
 
 fn hide_for(secs: u64) -> Result<(), String> {

@@ -126,6 +126,17 @@ impl TryFrom<String> for Rgba {
     }
 }
 
+impl From<Rgba> for windows::UI::Color {
+    fn from(c: Rgba) -> Self {
+        Self {
+            A: c.a,
+            R: c.r,
+            G: c.g,
+            B: c.b,
+        }
+    }
+}
+
 impl JsonSchema for Rgba {
     fn schema_name() -> Cow<'static, str> {
         "Rgba".into()

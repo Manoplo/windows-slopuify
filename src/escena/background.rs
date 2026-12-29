@@ -8,7 +8,7 @@ use windows::{
 };
 use windows_numerics::Vector2;
 
-use crate::ui::*;
+use super::ui::*;
 
 /// Lo que se anima sin fin en cada capa.
 const DRIFT: &str = "Offset";

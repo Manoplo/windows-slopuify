@@ -9,7 +9,7 @@ use windows::Win32::{
     },
 };
 
-use crate::apps;
+use super::apps;
 
 const DAYS: [&str; 7] = [
     "domingo",
@@ -73,6 +73,12 @@ impl Facts {
         if self.app.chars().count() > TITLE_MAX {
             self.app = self.app.chars().take(TITLE_MAX - 1).chain(['…']).collect();
         }
+    }
+
+    /// Para las miniaturas: lo del momento, pero sin enseñar qué hay abierto.
+    pub fn update_sample(&mut self) {
+        self.update();
+        self.app = "Explorador de archivos".into();
     }
 
     pub fn fill(&self, template: &str) -> String {

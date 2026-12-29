@@ -7,7 +7,7 @@ use std::cell::Cell;
 
 use windows::{
     Win32::{
-        Foundation::{COLORREF, HANDLE, HWND, LPARAM, WPARAM},
+        Foundation::{COLORREF, HANDLE, HWND, LPARAM},
         Graphics::Dwm::{
             DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_TEXT_COLOR,
             DwmSetWindowAttribute,
@@ -21,12 +21,9 @@ use windows::{
 };
 
 use crate::{
-    glass,
+    session,
     theme::{Rgb, TitleBar},
 };
-
-/// Mensaje de la CLI a la app: 1 = hay un tema activo, reléelo; 0 = deja de pintar.
-pub const WM_THEME_CHANGED: u32 = WM_APP + 1;
 
 /// Marca que dejamos en cada ventana pintada, para despintar solo esas.
 const PAINTED: PCWSTR = w!("SlopuifyPainted");
@@ -55,26 +52,6 @@ pub fn reset_all() -> usize {
                 && RemovePropW(hwnd, PAINTED).is_ok()
         })
         .count()
-}
-
-/// Avisa a `slopuify.exe`, si está abierto. Devuelve si lo estaba.
-pub fn notify_app(active: bool) -> bool {
-    // SAFETY: el nombre de clase es estático y una ventana cerrada solo da error.
-    unsafe {
-        let Ok(hwnd) = FindWindowW(glass::WINDOW_CLASS, None) else {
-            return false;
-        };
-        SendMessageTimeoutW(
-            hwnd,
-            WM_THEME_CHANGED,
-            WPARAM(active as usize),
-            LPARAM(0),
-            SMTO_ABORTIFHUNG,
-            2000,
-            None,
-        );
-    }
-    true
 }
 
 /// Cambia lo que pinta la app. `None` deja de pintar.
@@ -186,6 +163,8 @@ fn has_title_bar(hwnd: HWND) -> bool {
             && GetAncestor(hwnd, GA_ROOT) == hwnd
             && style & WS_CAPTION.0 == WS_CAPTION.0
             && extended & WS_EX_TOOLWINDOW.0 == 0
+            // El panel tiene sus propios colores, con cualquier tema.
+            && FindWindowW(session::PANEL_CLASS, None) != Ok(hwnd)
     }
 }
 

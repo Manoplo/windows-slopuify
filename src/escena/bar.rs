@@ -7,7 +7,7 @@ use windows::{
     core::{Interface, Result},
 };
 
-use crate::{apps, facts::Facts, ui::*};
+use super::{apps, facts::Facts, ui::*};
 
 pub struct Bar {
     _target: DesktopWindowTarget,
@@ -118,53 +118,69 @@ impl Bar {
 
     pub fn update(&mut self, ui: &Ui, facts: &Facts) -> Result<()> {
         let spec = &self.spec;
-        let groups = [&spec.left, &spec.center, &spec.right];
-        let texts: Vec<String> = groups
-            .iter()
-            .flat_map(|g| g.iter())
-            .map(|i| facts.fill(&i.text))
-            .collect();
+        let texts = words(spec, facts);
         // Solo se repinta si cambia algo de lo que se ve.
         if texts == self.shown {
             return Ok(());
         }
-        let (w, h) = self.size;
-        let pad = ui.px(spec.padding);
         let mut zones = Vec::new();
         ui.draw(&self.canvas, |pen| {
-            let mut words = texts.iter();
-            for (n, group) in groups.into_iter().enumerate() {
-                // Lo que está vacío (sin app activa, por ejemplo) no deja hueco.
-                let items: Vec<(&BarItem, &String, f32)> = group
-                    .iter()
-                    .zip(words.by_ref())
-                    .filter(|(_, text)| !text.is_empty())
-                    .map(|(i, text)| Ok((i, text, ui.measure(text, &i.style)?)))
-                    .collect::<Result<_>>()?;
-                let gaps: f32 = items.iter().skip(1).map(|i| ui.px(i.0.gap)).sum();
-                let total = items.iter().map(|i| i.2).sum::<f32>() + gaps;
-                let mut x = match n {
-                    0 => pad,
-                    1 => (w - total) / 2.0,
-                    _ => w - pad - total,
-                };
-                for (i, (item, text, width)) in items.into_iter().enumerate() {
-                    if i > 0 {
-                        x += ui.px(item.gap);
-                    }
-                    pen.write(text, v2(x, h / 2.0), &item.style, Align::Left)?;
-                    if let Some(opens) = item.opens {
-                        // Un poco de margen: la letra es pequeña para acertar.
-                        let slack = ui.px(12.0);
-                        zones.push((x - slack, x + width + slack, opens));
-                    }
-                    x += width;
-                }
-            }
+            zones = paint(pen, spec, &texts, self.size)?;
             Ok(())
         })?;
         self.zones = zones;
         self.shown = texts;
         Ok(())
     }
+}
+
+fn groups(spec: &Spec) -> [&Vec<BarItem>; 3] {
+    [&spec.left, &spec.center, &spec.right]
+}
+
+/// Los textos de la barra ahora mismo.
+pub fn words(spec: &Spec, facts: &Facts) -> Vec<String> {
+    let items = groups(spec).into_iter().flatten();
+    items.map(|i| facts.fill(&i.text)).collect()
+}
+
+/// Escribe la barra y devuelve de dónde a dónde va cada texto que se puede pulsar.
+pub fn paint(
+    pen: &Pen,
+    spec: &Spec,
+    texts: &[String],
+    (w, h): (f32, f32),
+) -> Result<Vec<(f32, f32, Opens)>> {
+    let pad = pen.px(spec.padding);
+    let mut zones = Vec::new();
+    let mut words = texts.iter();
+    for (n, group) in groups(spec).into_iter().enumerate() {
+        // Lo que está vacío (sin app activa, por ejemplo) no deja hueco.
+        let items: Vec<(&BarItem, &String, f32)> = group
+            .iter()
+            .zip(words.by_ref())
+            .filter(|(_, text)| !text.is_empty())
+            .map(|(i, text)| Ok((i, text, pen.measure(text, &i.style)?)))
+            .collect::<Result<_>>()?;
+        let gaps: f32 = items.iter().skip(1).map(|i| pen.px(i.0.gap)).sum();
+        let total = items.iter().map(|i| i.2).sum::<f32>() + gaps;
+        let mut x = match n {
+            0 => pad,
+            1 => (w - total) / 2.0,
+            _ => w - pad - total,
+        };
+        for (i, (item, text, width)) in items.into_iter().enumerate() {
+            if i > 0 {
+                x += pen.px(item.gap);
+            }
+            pen.write(text, v2(x, h / 2.0), &item.style, Align::Left)?;
+            if let Some(opens) = item.opens {
+                // Un poco de margen: la letra es pequeña para acertar.
+                let slack = pen.px(12.0);
+                zones.push((x - slack, x + width + slack, opens));
+            }
+            x += width;
+        }
+    }
+    Ok(zones)
 }
