@@ -3,7 +3,9 @@
 //! Todo se calcula en dos ejes que no dependen del borde: `u`, a lo largo del dock, y
 //! `v`, desde el borde de la pantalla hacia dentro. `Axis` los pasa a píxeles.
 
-use slopuify::theme::{Align, Click, Dock as Spec, Label, Length, Side, Start, Theme};
+use slopuify::theme::{
+    Align, Click, Dock as Spec, DockClock, Label, Length, Side, Start, StartIcon, StartMark, Theme,
+};
 use windows::{
     UI::Composition::{
         Desktop::DesktopWindowTarget, RectangleClip, SpriteVisual, Visual, VisualCollection,
@@ -16,7 +18,7 @@ use windows::{
 };
 use windows_numerics::{Vector2, Vector3};
 
-use crate::{
+use super::{
     apps::{self, App},
     facts::Facts,
     shelf::Shelf,
@@ -24,12 +26,12 @@ use crate::{
 };
 
 /// Lo que ocupan la marca de Inicio y el reloj en un dock de borde a borde.
-const HEAD: f32 = 110.0;
-const FOOT: f32 = 160.0;
+pub const HEAD: f32 = 110.0;
+pub const FOOT: f32 = 160.0;
 /// La parte del reloj que abre las notificaciones; el resto abre la red.
 const TIME: f32 = 110.0;
 /// Sin marca o sin reloj, lo que se deja libre en ese extremo.
-const END: f32 = 16.0;
+pub const END: f32 = 16.0;
 /// Espacio hacia el escritorio para iconos ampliados, etiquetas y arrastres.
 const ROOM_ACROSS: f32 = 300.0;
 const ROOM_SIDE: f32 = 480.0;
@@ -38,16 +40,16 @@ const NUDGE: f32 = 8.0;
 const HOP: f32 = 26.0;
 
 #[derive(Clone, Copy)]
-struct Axis {
+pub struct Axis {
     edge: Side,
     screen: RECT,
     /// Largo y fondo de la ventana, en píxeles reales.
-    along: f32,
+    pub along: f32,
     depth: f32,
 }
 
 impl Axis {
-    fn new(edge: Side, screen: RECT, depth: f32) -> Self {
+    pub fn new(edge: Side, screen: RECT, depth: f32) -> Self {
         let along = match edge {
             Side::Left | Side::Right => screen.bottom - screen.top,
             Side::Top | Side::Bottom => screen.right - screen.left,
@@ -60,11 +62,11 @@ impl Axis {
         }
     }
 
-    fn vertical(&self) -> bool {
+    pub fn vertical(&self) -> bool {
         matches!(self.edge, Side::Left | Side::Right)
     }
 
-    fn size(&self, along: f32, across: f32) -> Vector2 {
+    pub fn size(&self, along: f32, across: f32) -> Vector2 {
         if self.vertical() {
             v2(across, along)
         } else {
@@ -73,7 +75,7 @@ impl Axis {
     }
 
     /// Esquina de una caja que empieza en `u` y va de `v` hacia dentro.
-    fn at(&self, u: f32, v: f32, across: f32) -> Vector3 {
+    pub fn at(&self, u: f32, v: f32, across: f32) -> Vector3 {
         match self.edge {
             Side::Left => v3(v, u),
             Side::Right => v3(self.depth - v - across, u),
@@ -183,29 +185,7 @@ impl Dock {
             Start::Mark(mark) => {
                 let size = axis.size(ui.px(HEAD), ui.px(spec.thickness));
                 let head = ui.canvas(size.x, size.y)?;
-                ui.draw(&head, |pen| {
-                    let mut at = if axis.vertical() {
-                        v2(size.x / 2.0, ui.px(52.0))
-                    } else {
-                        v2(ui.px(52.0), size.y / 2.0)
-                    };
-                    if mark.dot.is_some() {
-                        at.x -= ui.px(4.0);
-                    }
-                    let w = pen.write(&mark.text, at, &mark.style, Align::Center)?;
-                    if let Some(color) = mark.dot {
-                        // Como un punto final: proporcional a la letra.
-                        let k = mark.style.size / 46.0;
-                        let dot = blob(
-                            at.x + w / 2.0 + ui.px(7.0 * k),
-                            at.y + ui.px(11.0 * k),
-                            ui.px(4.5 * k),
-                            &[1.0; 6],
-                        );
-                        pen.curve(&dot, true, 0.0, color.into())?;
-                    }
-                    Ok(())
-                })?;
+                ui.draw(&head, |pen| paint_mark(pen, mark, size, axis.vertical()))?;
                 let at = axis.at(
                     ui.px(spec.margin),
                     ui.px(spec.margin),
@@ -358,44 +338,9 @@ impl Dock {
         if self.shown == Some(now) {
             return Ok(());
         }
-        let (long, wide) = (ui.px(FOOT), ui.px(self.spec.thickness));
+        let size = (ui.px(FOOT), ui.px(self.spec.thickness));
         let vertical = self.axis.vertical();
-        let (hour, minute) = (facts.fill("{hour}"), facts.fill("{minute}"));
-        ui.draw(foot, |pen| {
-            let at = |u: f32| {
-                if vertical {
-                    v2(wide / 2.0, u)
-                } else {
-                    v2(u, wide / 2.0)
-                }
-            };
-            let symbols = "\u{E701} \u{E767}";
-            if vertical {
-                pen.rect(
-                    wide * 0.3,
-                    ui.px(4.0),
-                    wide * 0.4,
-                    ui.px(1.0),
-                    spec.rule.into(),
-                )?;
-                pen.write(symbols, at(ui.px(28.0)), &spec.symbols, Align::Center)?;
-                pen.write(&hour, at(long - ui.px(77.0)), &spec.hour, Align::Center)?;
-                pen.write(&minute, at(long - ui.px(43.0)), &spec.minute, Align::Center)?;
-            } else {
-                pen.rect(
-                    ui.px(4.0),
-                    wide * 0.3,
-                    ui.px(1.0),
-                    wide * 0.4,
-                    spec.rule.into(),
-                )?;
-                pen.write(symbols, at(ui.px(28.0)), &spec.symbols, Align::Center)?;
-                let middle = long - ui.px(56.0);
-                pen.write(&hour, at(middle - ui.px(2.0)), &spec.hour, Align::Right)?;
-                pen.write(&minute, at(middle + ui.px(2.0)), &spec.minute, Align::Left)?;
-            }
-            Ok(())
-        })?;
+        ui.draw(foot, |pen| paint_clock(pen, spec, facts, size, vertical))?;
         self.shown = Some(now);
         Ok(())
     }
@@ -606,26 +551,19 @@ impl Look {
         let mut printed = None;
         match (&app.icon, &spec.start) {
             (Some(pixels), _) => {
-                ui.draw(&color, |pen| pen.image(pixels, big))?;
+                let corner = v2(0.0, 0.0);
+                ui.draw(&color, |pen| pen.image(pixels, corner, big))?;
                 if let Some(print) = &icons.print {
                     let (ink, paper) = (print.ink, print.paper);
                     let pixels = pixels.printed([ink.r, ink.g, ink.b], [paper.r, paper.g, paper.b]);
                     let canvas = ui.canvas(big, big)?;
-                    ui.draw(&canvas, |pen| pen.image(&pixels, big))?;
+                    ui.draw(&canvas, |pen| pen.image(&pixels, corner, big))?;
                     printed = Some(canvas);
                 }
             }
-            (None, Start::Icon(start)) => ui.draw(&color, |pen| {
-                pen.round(0.0, 0.0, big, big, big * 0.24, start.plate.into())?;
-                let (side, gap) = (big * 0.22, big * 0.07);
-                let first = (big - 2.0 * side - gap) / 2.0;
-                for (i, pane) in start.panes.iter().enumerate() {
-                    let x = first + (i % 2) as f32 * (side + gap);
-                    let y = first + (i / 2) as f32 * (side + gap);
-                    pen.round(x, y, side, side, side * 0.3, (*pane).into())?;
-                }
-                Ok(())
-            })?,
+            (None, Start::Icon(start)) => {
+                ui.draw(&color, |pen| paint_start(pen, start, v2(0.0, 0.0), big))?
+            }
             (None, Start::Mark(_)) => {}
         }
         let label = Tag::new(ui, &app.name, &spec.label, false)?;
@@ -676,6 +614,93 @@ impl Look {
             let _ = layers.Remove(mark);
         }
     }
+}
+
+/// La letra o el símbolo que hace de botón de Inicio.
+pub fn paint_mark(pen: &Pen, mark: &StartMark, size: Vector2, vertical: bool) -> Result<()> {
+    let mut at = if vertical {
+        v2(size.x / 2.0, pen.px(52.0))
+    } else {
+        v2(pen.px(52.0), size.y / 2.0)
+    };
+    if mark.dot.is_some() {
+        at.x -= pen.px(4.0);
+    }
+    let w = pen.write(&mark.text, at, &mark.style, Align::Center)?;
+    if let Some(color) = mark.dot {
+        // Como un punto final: proporcional a la letra.
+        let k = mark.style.size / 46.0;
+        let dot = blob(
+            at.x + w / 2.0 + pen.px(7.0 * k),
+            at.y + pen.px(11.0 * k),
+            pen.px(4.5 * k),
+            &[1.0; 6],
+        );
+        pen.curve(&dot, true, 0.0, color.into())?;
+    }
+    Ok(())
+}
+
+/// Las cuatro ventanitas de Inicio, a `big` píxeles.
+pub fn paint_start(pen: &Pen, start: &StartIcon, at: Vector2, big: f32) -> Result<()> {
+    pen.round(at.x, at.y, big, big, big * 0.24, start.plate.into())?;
+    let (side, gap) = (big * 0.22, big * 0.07);
+    let first = (big - 2.0 * side - gap) / 2.0;
+    for (i, pane) in start.panes.iter().enumerate() {
+        let x = at.x + first + (i % 2) as f32 * (side + gap);
+        let y = at.y + first + (i / 2) as f32 * (side + gap);
+        pen.round(x, y, side, side, side * 0.3, (*pane).into())?;
+    }
+    Ok(())
+}
+
+/// Hora y símbolos de red y volumen, en una zona de `long` por `wide`.
+pub fn paint_clock(
+    pen: &Pen,
+    spec: &DockClock,
+    facts: &Facts,
+    (long, wide): (f32, f32),
+    vertical: bool,
+) -> Result<()> {
+    let (hour, minute) = (facts.fill("{hour}"), facts.fill("{minute}"));
+    let at = |u: f32| {
+        if vertical {
+            v2(wide / 2.0, u)
+        } else {
+            v2(u, wide / 2.0)
+        }
+    };
+    let symbols = "\u{E701} \u{E767}";
+    if vertical {
+        pen.rect(
+            wide * 0.3,
+            pen.px(4.0),
+            wide * 0.4,
+            pen.px(1.0),
+            spec.rule.into(),
+        )?;
+        pen.write(symbols, at(pen.px(28.0)), &spec.symbols, Align::Center)?;
+        pen.write(&hour, at(long - pen.px(77.0)), &spec.hour, Align::Center)?;
+        pen.write(
+            &minute,
+            at(long - pen.px(43.0)),
+            &spec.minute,
+            Align::Center,
+        )?;
+    } else {
+        pen.rect(
+            pen.px(4.0),
+            wide * 0.3,
+            pen.px(1.0),
+            wide * 0.4,
+            spec.rule.into(),
+        )?;
+        pen.write(symbols, at(pen.px(28.0)), &spec.symbols, Align::Center)?;
+        let middle = long - pen.px(56.0);
+        pen.write(&hour, at(middle - pen.px(2.0)), &spec.hour, Align::Right)?;
+        pen.write(&minute, at(middle + pen.px(2.0)), &spec.minute, Align::Left)?;
+    }
+    Ok(())
 }
 
 /// Texto junto a un icono, a su medida. Empieza invisible.

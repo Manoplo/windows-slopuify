@@ -1,18 +1,18 @@
-// PROTOTIPO: monta el escritorio que describe un tema y sustituye a la barra de tareas.
-// `escena.exe [tema | theme.json]`. Clic derecho en el dock: apps, otro tema o salir.
-#![windows_subsystem = "windows"]
+//! Monta el escritorio que describe un tema y sustituye a la barra de tareas. Vive en
+//! su propio proceso: sigue ahí al cerrar el panel. Clic derecho en el dock: apps, otro
+//! tema o salir.
 
-mod apps;
+pub mod apps;
 mod background;
-mod bar;
-mod card;
-mod dock;
+pub mod bar;
+pub mod card;
+pub mod dock;
 mod drop;
-mod facts;
-mod scene;
+pub mod facts;
+pub mod scene;
 mod shelf;
-mod themes;
-mod ui;
+pub mod themes;
+pub mod ui;
 
 use std::{
     error::Error,
@@ -33,24 +33,19 @@ use windows::{
             Dwm::DwmFlush,
             Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint},
         },
-        System::{Ole::OleInitialize, Threading::CreateMutexW, WinRT::*},
+        System::{Ole::OleInitialize, Threading::CreateMutexW},
         UI::{
             Accessibility::*,
-            HiDpi::{
-                DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
-                SetProcessDpiAwarenessContext,
-            },
+            HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
             WindowsAndMessaging::*,
         },
     },
     core::{HSTRING, w},
 };
 
-fn main() {
-    if session::ran_as_guardian() {
-        return;
-    }
-    if let Err(e) = run() {
+/// `what`: un `theme.json`, su carpeta o el nombre de un tema incluido.
+pub fn main(what: &str) {
+    if let Err(e) = run(what) {
         // Antes que el mensaje: sin barra ni dock, el usuario no tendría nada.
         if taskbar::hidden_by(std::process::id()) {
             let _ = taskbar::restore();
@@ -61,7 +56,7 @@ fn main() {
 }
 
 /// Un aviso en pantalla; en las pruebas, por la salida de errores.
-fn complain(owner: Option<HWND>, why: &str) {
+pub fn complain(owner: Option<HWND>, why: &str) {
     if offscreen() {
         eprintln!("{why}");
         return;
@@ -70,19 +65,14 @@ fn complain(owner: Option<HWND>, why: &str) {
     unsafe { MessageBoxW(owner, &HSTRING::from(why), w!("Slopuify"), MB_ICONERROR) };
 }
 
-fn run() -> Result<(), Box<dyn Error>> {
+fn run(what: &str) -> Result<(), Box<dyn Error>> {
     // SAFETY: arranque estándar, antes de crear ninguna ventana.
     let (_queue, _single) = unsafe {
         let single = CreateMutexW(None, true, w!("SlopuifyEscena"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return Ok(());
         }
-        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)?;
-        let queue = CreateDispatcherQueueController(DispatcherQueueOptions {
-            dwSize: size_of::<DispatcherQueueOptions>() as u32,
-            threadType: DQTYPE_THREAD_CURRENT,
-            apartmentType: DQTAT_COM_STA,
-        })?;
+        let queue = start_thread()?;
         // Permite que se suelten cosas encima del dock.
         OleInitialize(None)?;
         (queue, single)
@@ -90,10 +80,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     let (mut screen, scale) = display();
 
     // Lo primero: con un tema mal escrito no se toca nada.
-    let mut current = match std::env::args().nth(1) {
-        Some(what) => Loaded::find(&what)?,
-        None => Loaded::default_theme()?,
-    };
+    let mut current = Loaded::find(what)?;
+    // Lo de la última vez ya no vale, y el panel mira en cuanto existe la ventana.
+    session::set_current_theme(None);
     let mut ui = Ui::new(Compositor::new()?, scale)?;
     let control = create_window(Role::Control, RECT::default(), false)?;
     // Antes de la escena: mientras la barra reserve hueco, el dock no puede ocuparlo.
@@ -101,6 +90,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         taskbar::hide()?;
     }
     let mut scene = Scene::new(&mut ui, screen, &current.theme)?;
+    session::set_current_theme(Some(&current.file));
     let mut facts = Facts::default();
     // El uso de CPU se mide entre dos lecturas; así la primera cifra ya es real.
     facts.update();
@@ -262,17 +252,20 @@ fn run() -> Result<(), Box<dyn Error>> {
                     push(Event::Second);
                     wake = true;
                 }
-                Event::Swap(wanted) => {
-                    let files = themes::list(current.file.as_deref());
-                    let here = files
-                        .iter()
-                        .position(|f| Some(&f.0) == current.file.as_ref());
-                    let index = wanted.unwrap_or(here.map_or(0, |i| i + 1) % files.len().max(1));
-                    let Some((file, _)) = files.get(index) else {
+                Event::Swap | Event::Open => {
+                    let file = if event == Event::Open {
+                        take_wanted()
+                    } else {
+                        let files = themes::all();
+                        let here = files.iter().position(|f| *f == current.file);
+                        let next = here.map_or(0, |i| i + 1) % files.len().max(1);
+                        files.into_iter().nth(next)
+                    };
+                    let Some(file) = file else {
                         continue;
                     };
                     // Se comprueba antes de quitar nada: si está mal, sigue el de ahora.
-                    let next = match Loaded::open(file) {
+                    let next = match Loaded::open(&file) {
                         Ok(next) => next,
                         Err(why) => {
                             complain(Some(control), &why);
@@ -295,6 +288,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                             scene
                         }
                     };
+                    session::set_current_theme(Some(&current.file));
                     orders.send(current.clone())?;
                     push(Event::Second);
                     wake = true;
@@ -339,9 +333,7 @@ fn paint_windows(order: &Loaded) -> Result<(), String> {
     }
     put_back()?;
     // Si falla, la escena sigue funcionando; solo faltan los colores de Windows.
-    if let Some(file) = &order.file {
-        let _ = snapshot::apply(file, &order.theme);
-    }
+    let _ = snapshot::apply(&order.file, &order.theme);
     Ok(())
 }
 
@@ -403,12 +395,13 @@ fn menu(owner: HWND, current: &Loaded, target: Option<&shelf::Target>) -> Choice
     const LAUNCH: usize = 5;
     const PIN: usize = 6;
     const CLOSE: usize = 7;
+    const PANEL: usize = 8;
     /// A partir de aquí, una entrada por ventana abierta.
     const WINDOWS: usize = 100;
     /// Y a partir de aquí, una por tema.
     const THEMES: usize = 1000;
 
-    let files = themes::list(current.file.as_deref());
+    let files = themes::list(Some(&current.file));
 
     // SAFETY: el menú se crea y se destruye aquí; los textos se copian al añadirlos.
     let picked = unsafe {
@@ -457,7 +450,7 @@ fn menu(owner: HWND, current: &Loaded, target: Option<&shelf::Target>) -> Choice
         line();
         if let Ok(submenu) = CreatePopupMenu() {
             for (i, (file, name)) in files.iter().enumerate() {
-                let here = Some(file) == current.file.as_ref();
+                let here = *file == current.file;
                 let flags = if here { MF_CHECKED } else { MF_STRING };
                 let name = HSTRING::from(name.replace('&', "&&"));
                 let _ = AppendMenuW(submenu, flags, THEMES + i, &name);
@@ -465,6 +458,7 @@ fn menu(owner: HWND, current: &Loaded, target: Option<&shelf::Target>) -> Choice
             // Al destruir el menú se destruye también el submenú.
             let _ = AppendMenuW(menu, MF_POPUP, submenu.0 as usize, w!("Tema"));
         }
+        add(PANEL, "Abrir Slopuify");
         add(QUIT, "Salir y restaurar Windows");
 
         let mut at = POINT::default();
@@ -479,12 +473,19 @@ fn menu(owner: HWND, current: &Loaded, target: Option<&shelf::Target>) -> Choice
     match (picked, target) {
         (QUIT, _) => push(Event::Quit),
         (CATALOG, _) => apps::open_catalog(),
+        (PANEL, _) => {
+            let _ = session::open_panel();
+        }
         (PEEK, _) => return Choice::Peek,
         (LAUNCH, Some(t)) => return Choice::Launch(t.index),
         (PIN, Some(t)) if t.pinned => return Choice::Unpin(t.index),
         (PIN, Some(t)) => return Choice::Pin(t.index),
         (CLOSE, Some(t)) => t.windows.iter().for_each(|w| apps::close(w.0)),
-        (THEMES.., _) => push(Event::Swap(Some(picked - THEMES))),
+        (THEMES.., _) => {
+            if let Some((file, _)) = files.into_iter().nth(picked - THEMES) {
+                want(file);
+            }
+        }
         (WINDOWS.., Some(t)) => {
             if let Some(w) = t.windows.get(picked - WINDOWS) {
                 apps::bring(w.0);

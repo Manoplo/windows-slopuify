@@ -1,9 +1,9 @@
 //! La escena: monta las piezas que pide el tema. No sabe de ningún tema concreto.
 
-use slopuify::theme::{Length, Piece, Side, Theme};
+use slopuify::theme::{Dock as DockSpec, Length, Piece, Side, Theme};
 use windows::{Win32::Foundation::RECT, core::Result};
 
-use crate::{
+use super::{
     Cover, background::Background, bar::Bar, card::Card, dock::Dock, facts::Facts, shelf::Rack,
     ui::*,
 };
@@ -15,21 +15,25 @@ pub struct Scene {
     background: Option<Background>,
 }
 
+/// Un dock lateral de borde a borde se queda la esquina: las barras empiezan tras él.
+pub fn beside(screen: RECT, dock: &DockSpec, scale: f32) -> RECT {
+    let mut area = screen;
+    if dock.length == Length::Full {
+        let taken = ((dock.thickness + 2.0 * dock.margin) * scale).round() as i32;
+        match dock.edge {
+            Side::Left => area.left += taken,
+            Side::Right => area.right -= taken,
+            Side::Top | Side::Bottom => {}
+        }
+    }
+    area
+}
+
 impl Scene {
     pub fn new(ui: &mut Ui, screen: RECT, theme: &Theme) -> Result<Self> {
         ui.font = theme.font.clone();
         let ui = &*ui;
-        // Un dock lateral de borde a borde se queda la esquina; las barras empiezan tras él.
-        let spec = theme.dock();
-        let mut area = screen;
-        if spec.length == Length::Full {
-            let taken = ui.px(spec.thickness + 2.0 * spec.margin) as i32;
-            match spec.edge {
-                Side::Left => area.left += taken,
-                Side::Right => area.right -= taken,
-                Side::Top | Side::Bottom => {}
-            }
-        }
+        let area = beside(screen, theme.dock(), ui.scale);
         let (mut bars, mut cards) = (Vec::new(), Vec::new());
         for piece in &theme.pieces {
             match piece {

@@ -8,7 +8,7 @@ use std::{cmp::Ordering, collections::HashSet};
 use slopuify::pins;
 use windows::{Win32::Foundation::HWND, core::Result};
 
-use crate::apps::{self, App};
+use super::apps::{self, App};
 
 /// Cuánto hay que mover el ratón para que un clic pase a ser un arrastre.
 const DRAG_FROM: f32 = 8.0;

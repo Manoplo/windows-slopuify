@@ -1,25 +1,38 @@
 //! Coordinación entre procesos: el guardián que limpia si la app muere y los avisos
 //! de la CLI a la app abierta.
 
-use std::{io, os::windows::process::CommandExt, process::Command, time::Duration};
+use std::{
+    fs, io,
+    os::windows::{ffi::OsStrExt, process::CommandExt},
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
 
 use windows::{
     Win32::{
         Foundation::{CloseHandle, HWND, LPARAM, WAIT_TIMEOUT, WPARAM},
-        System::Threading::*,
+        System::{DataExchange::COPYDATASTRUCT, Threading::*},
         UI::WindowsAndMessaging::{
-            FindWindowW, GetWindowThreadProcessId, PostMessageW, WM_APP, WM_CLOSE,
+            FindWindowW, GetWindowThreadProcessId, PostMessageW, SMTO_ABORTIFHUNG,
+            SendMessageTimeoutW, WM_APP, WM_CLOSE, WM_COPYDATA,
         },
     },
     core::{PCWSTR, w},
 };
 
-use crate::{snapshot, taskbar};
+use crate::{snapshot, system::data_file, taskbar};
 
 const FLAG: &str = "--guardian";
 /// Ventana invisible de la app que recibe los avisos.
 pub const CLASS: PCWSTR = w!("SlopuifyEscena");
 pub const TITLE: PCWSTR = w!("Slopuify control");
+/// La ventana con los temas.
+pub const PANEL_CLASS: PCWSTR = w!("SlopuifyPanel");
+/// Marca de un `WM_COPYDATA` que lleva la ruta de un tema.
+pub const OPEN_THEME: usize = 0x510B;
+/// Qué tema está puesto. Solo vale mientras la escena está abierta.
+const CURRENT: &str = "current-theme.txt";
 /// La lista de apps del dock ha cambiado.
 pub const WM_RELOAD: u32 = WM_APP + 4;
 
@@ -80,6 +93,78 @@ fn app() -> Option<HWND> {
 pub fn reload_dock() -> bool {
     // SAFETY: un hwnd caducado solo hace fallar la llamada.
     app().is_some_and(|w| unsafe { PostMessageW(Some(w), WM_RELOAD, WPARAM(0), LPARAM(0)) }.is_ok())
+}
+
+/// Pone un tema: en la escena abierta o, si no la hay, abriendo una.
+pub fn open_theme(file: &Path) -> Result<(), String> {
+    let Some(window) = app() else {
+        return Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+            .arg(file)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("no se pudo abrir la escena: {e}"));
+    };
+    let path: Vec<u16> = file.as_os_str().encode_wide().collect();
+    let data = COPYDATASTRUCT {
+        dwData: OPEN_THEME,
+        cbData: size_of_val(path.as_slice()) as u32,
+        lpData: path.as_ptr() as *mut _,
+    };
+    // SAFETY: Windows copia `data` y `path`, que viven durante toda la llamada.
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            window,
+            WM_COPYDATA,
+            WPARAM(0),
+            LPARAM(&raw const data as isize),
+            SMTO_ABORTIFHUNG,
+            3000,
+            None,
+        )
+    };
+    if sent.0 == 0 {
+        return Err("la escena no responde; prueba a restaurar Windows".into());
+    }
+    Ok(())
+}
+
+/// La escena apunta aquí lo que enseña; `None` mientras no enseña nada.
+pub fn set_current_theme(file: Option<&Path>) {
+    let Ok(note) = data_file(CURRENT) else { return };
+    // Si falla, el panel no marca cuál está puesto; nada más depende de ello.
+    let _ = match file {
+        Some(file) => fs::write(note, file.to_string_lossy().as_bytes()),
+        None => fs::remove_file(note),
+    };
+}
+
+/// El tema puesto ahora mismo, si hay una escena abierta.
+pub fn current_theme() -> Option<PathBuf> {
+    app()?;
+    let path = fs::read_to_string(data_file(CURRENT).ok()?).ok()?;
+    Some(path.into())
+}
+
+/// Si hay algo de un tema que deshacer, aunque la escena muriera de golpe.
+pub fn is_themed() -> bool {
+    app().is_some() || taskbar::is_pending() || snapshot::is_active()
+}
+
+/// Cierra la escena y deja Windows como estaba.
+pub fn restore_windows() -> Result<String, String> {
+    let closed = close_app();
+    let pending = taskbar::is_pending();
+    // Siempre: aunque no conste nada, que la barra quede a la vista.
+    taskbar::restore()?;
+    if snapshot::is_active() || !(closed || pending) {
+        return snapshot::restore();
+    }
+    Ok("restaurado: Windows está como antes del tema".into())
+}
+
+/// Abre el panel o, si ya lo está, lo trae al frente.
+pub fn open_panel() -> io::Result<()> {
+    Command::new(std::env::current_exe()?).spawn().map(|_| ())
 }
 
 /// Cierra la app, que restaura Windows al salir. `true` si estaba abierta y ha salido.

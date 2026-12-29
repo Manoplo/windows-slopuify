@@ -1,7 +1,6 @@
-//! Motor de Slopuify. Lo comparten la app (`main.rs`) y la CLI (`bin/slop.rs`).
+//! Motor de Slopuify. Lo comparten la app (`main.rs`, `panel` y `escena`) y la CLI (`bin/slop.rs`).
 
 pub mod colors;
-pub mod glass;
 pub mod pins;
 pub mod session;
 pub mod snapshot;

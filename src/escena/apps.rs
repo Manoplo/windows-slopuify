@@ -145,7 +145,7 @@ pub fn close(hwnd: HWND) {
 /// Pulsa la tecla Windows, sola o con una letra: así se abren los paneles del sistema
 /// (Win+A, red y volumen; Win+N, notificaciones) aunque la barra no esté.
 pub fn press_with_win(letter: Option<u8>) {
-    if crate::ui::offscreen() {
+    if super::ui::offscreen() {
         return;
     }
     let key = |vk: VIRTUAL_KEY, up: bool| INPUT {
