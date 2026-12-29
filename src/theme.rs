@@ -6,44 +6,43 @@
 
 use std::{
     borrow::Cow,
+    collections::BTreeMap,
     fmt,
     path::{Path, PathBuf},
 };
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::colors::accent_palette;
 
-pub const FORMAT_VERSION: u32 = 1;
+mod check;
+mod pieces;
+pub mod text;
+
+pub use pieces::*;
+
+pub const FORMAT_VERSION: u32 = 2;
 const DEFAULT_THEME: &str = include_str!("../themes/glassmorphislop/theme.json");
 
-// Límites. Los comparten el esquema y `check`, para que no puedan contradecirse.
-const NAME_MAX: usize = 40;
-const WIDTH: (f32, f32) = (120.0, 1600.0);
-const HEIGHT: (f32, f32) = (40.0, 160.0);
-const RADIUS: (f32, f32) = (0.0, 80.0);
-const BOTTOM_GAP: (f32, f32) = (0.0, 200.0);
-const SHADOW_BLUR: (f32, f32) = (0.0, 64.0);
-const SHADOW_OFFSET_Y: (f32, f32) = (0.0, 32.0);
-const EDGE_WIDTH: (f32, f32) = (0.0, 4.0);
 /// Mínimo de WCAG AA para texto normal.
 const MIN_CONTRAST: f32 = 4.5;
 
-/// Tema de Slopuify. Todas las medidas son píxeles lógicos, como los `px` de CSS.
+/// Tema de Slopuify. Todas las medidas son píxeles lógicos, como los `px` de CSS, salvo
+/// las del fondo.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Theme {
     /// Ruta al esquema, para que el editor autocomplete. Slopuify la ignora.
     #[serde(rename = "$schema", default)]
     pub schema: Option<String>,
-    /// Versión del formato. Por ahora siempre 1.
+    /// Versión del formato. Por ahora siempre 2.
     #[schemars(range(min = FORMAT_VERSION, max = FORMAT_VERSION))]
     pub version: u32,
     /// Nombre visible del tema.
-    #[schemars(length(min = 1, max = NAME_MAX))]
+    #[schemars(length(min = 1, max = 40))]
     pub name: String,
-    pub dock: Dock,
     /// Imagen de fondo, dentro de la carpeta del tema. Opcional.
     #[schemars(length(min = 1, max = 200))]
     #[serde(default)]
@@ -51,6 +50,22 @@ pub struct Theme {
     /// Colores del propio Windows. Opcional: sin esta parte, no se tocan.
     #[serde(default)]
     pub windows: Option<WindowsColors>,
+    /// Tipografía de los textos que no digan otra. Debe estar instalada en Windows.
+    #[schemars(length(min = 1, max = 60))]
+    #[serde(default = "default_font")]
+    pub font: String,
+    /// Los materiales del tema, con el nombre que quieras: «cristal», «papel»…
+    pub materials: BTreeMap<String, Material>,
+    /// Sin esta parte se ve el `wallpaper`.
+    #[serde(default)]
+    pub background: Option<Background>,
+    /// Lo que hay en el escritorio. Tiene que haber un dock, y solo uno.
+    #[schemars(length(min = 1, max = 12))]
+    pub pieces: Vec<Piece>,
+}
+
+fn default_font() -> String {
+    "Segoe UI Variable Display".into()
 }
 
 /// Aspecto general de Windows y de las ventanas de otras apps.
@@ -82,64 +97,6 @@ pub struct TitleBar {
     /// Debe leerse bien sobre `background`: contraste mínimo 4.5.
     pub text: Rgb,
     pub border: Rgb,
-}
-
-/// Píldora de cristal en la parte inferior. El fondo desenfocado lo pone Windows.
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Dock {
-    #[schemars(range(min = WIDTH.0, max = WIDTH.1))]
-    pub width: f32,
-    #[schemars(range(min = HEIGHT.0, max = HEIGHT.1))]
-    pub height: f32,
-    /// Radio de las esquinas. No puede superar la mitad de `height` ni de `width`.
-    #[schemars(range(min = RADIUS.0, max = RADIUS.1))]
-    pub radius: f32,
-    /// Distancia al borde inferior de la pantalla.
-    #[schemars(range(min = BOTTOM_GAP.0, max = BOTTOM_GAP.1))]
-    pub bottom_gap: f32,
-    pub shadow: Shadow,
-    /// Velo de color sobre el fondo desenfocado. Con alfa alto deja de parecer cristal.
-    pub tint: Gradient,
-    pub edge: Edge,
-}
-
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Shadow {
-    /// Difuminado.
-    #[schemars(range(min = SHADOW_BLUR.0, max = SHADOW_BLUR.1))]
-    pub blur: f32,
-    /// Desplazamiento hacia abajo.
-    #[schemars(range(min = SHADOW_OFFSET_Y.0, max = SHADOW_OFFSET_Y.1))]
-    pub offset_y: f32,
-    pub color: Rgba,
-}
-
-/// Degradado vertical.
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Gradient {
-    pub top: Rgba,
-    pub bottom: Rgba,
-}
-
-/// Línea del contorno. Más clara arriba que abajo parece luz cenital.
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Edge {
-    #[schemars(range(min = EDGE_WIDTH.0, max = EDGE_WIDTH.1))]
-    pub width: f32,
-    pub top: Rgba,
-    pub bottom: Rgba,
-}
-
-impl Dock {
-    /// Hueco transparente alrededor del dock. Sale de la sombra para que siempre
-    /// quepa entera: ningún tema puede cortarla.
-    pub fn margin(&self) -> f32 {
-        (self.shadow.blur + self.shadow.offset_y).ceil()
-    }
 }
 
 /// Color con transparencia, escrito `#RRGGBBAA`.
@@ -342,48 +299,108 @@ impl Theme {
     pub fn parse(text: &str) -> Result<Self, ThemeError> {
         // Algunos editores de Windows añaden una marca invisible (BOM) al principio.
         let text = text.trim_start_matches('\u{feff}');
-        let theme: Self =
+        let value: Value =
             serde_json::from_str(text).map_err(|e| ThemeError(vec![e.to_string()]))?;
-        let errors = theme.check();
-        if errors.is_empty() {
-            Ok(theme)
-        } else {
-            Err(ThemeError(errors))
+        // Con otro formato, el resto de errores solo despistaría.
+        if value["version"] == 1 {
+            return Err(ThemeError(vec![format!(
+                "version: el formato 1 solo describía un dock y ya no se admite; usa \
+                 {FORMAT_VERSION} y describe el escritorio en `materials` y `pieces` \
+                 (ejemplo: themes/clay/theme.json)"
+            )]));
         }
+        let mut errors = check::check(&schema(), &value);
+        match serde_json::from_value::<Self>(value) {
+            Ok(theme) => {
+                // También con errores previos: así salen todos juntos.
+                errors.extend(theme.check());
+                if errors.is_empty() {
+                    return Ok(theme);
+                }
+            }
+            // Lo que no se puede leer ya está explicado arriba, y mejor.
+            Err(e) if errors.is_empty() => errors.push(e.to_string()),
+            Err(_) => {}
+        }
+        Err(ThemeError(errors))
     }
 
-    /// Reglas que la forma del JSON no garantiza por sí sola.
+    /// El dock, que un tema validado siempre tiene.
+    pub fn dock(&self) -> &Dock {
+        self.pieces
+            .iter()
+            .find_map(|p| match p {
+                Piece::Dock(d) => Some(&**d),
+                _ => None,
+            })
+            .expect("un tema validado tiene dock")
+    }
+
+    pub fn material(&self, surface: &Surface) -> &Material {
+        &self.materials[&surface.material]
+    }
+
+    /// Reglas entre varios campos, que el esquema no puede expresar.
     fn check(&self) -> Vec<String> {
         let mut errors = Vec::new();
-        if self.version != FORMAT_VERSION {
+        let docks = self
+            .pieces
+            .iter()
+            .filter(|p| matches!(p, Piece::Dock(_)))
+            .count();
+        if docks != 1 {
             errors.push(format!(
-                "version: {} no está soportada; usa {FORMAT_VERSION}",
-                self.version
+                "pieces: tiene que haber exactamente un \"dock\"; hay {docks}"
             ));
         }
-        if self.name.trim().is_empty() || self.name.chars().count() > NAME_MAX {
-            errors.push(format!("name: debe tener entre 1 y {NAME_MAX} caracteres"));
-        }
-
-        let d = &self.dock;
-        for (field, value, (min, max)) in [
-            ("dock.width", d.width, WIDTH),
-            ("dock.height", d.height, HEIGHT),
-            ("dock.radius", d.radius, RADIUS),
-            ("dock.bottomGap", d.bottom_gap, BOTTOM_GAP),
-            ("dock.shadow.blur", d.shadow.blur, SHADOW_BLUR),
-            ("dock.shadow.offsetY", d.shadow.offset_y, SHADOW_OFFSET_Y),
-            ("dock.edge.width", d.edge.width, EDGE_WIDTH),
-        ] {
-            if !(min..=max).contains(&value) {
-                errors.push(format!("{field}: {value} debe estar entre {min} y {max}"));
+        let mut edges: Vec<Side> = Vec::new();
+        for (i, piece) in self.pieces.iter().enumerate() {
+            let at = format!("pieces[{i}]");
+            let edge = match piece {
+                Piece::Dock(d) => {
+                    self.check_dock(d, &at, &mut errors);
+                    Some(d.edge)
+                }
+                Piece::Bar(b) => {
+                    self.check_surface(&b.surface, b.height, &at, &mut errors);
+                    for (side, items) in [
+                        ("left", &b.left),
+                        ("center", &b.center),
+                        ("right", &b.right),
+                    ] {
+                        for (n, item) in items.iter().enumerate() {
+                            if let Some(why) = text::problem(&item.text) {
+                                errors.push(format!("{at}.{side}[{n}].text: {why}"));
+                            }
+                        }
+                    }
+                    Some(b.edge.into())
+                }
+                Piece::Card(c) => {
+                    if let Some(s) = &c.surface {
+                        self.check_surface(s, c.width.min(c.height), &at, &mut errors);
+                    }
+                    for (n, element) in c.content.iter().enumerate() {
+                        if let Element::Text(t) = element
+                            && let Some(why) = text::problem(&t.text)
+                        {
+                            errors.push(format!("{at}.content[{n}].text: {why}"));
+                        }
+                    }
+                    None
+                }
+            };
+            if let Some(edge) = edge {
+                if edges.contains(&edge) {
+                    errors.push(format!("{at}.edge: ya hay otra pieza en ese borde"));
+                }
+                edges.push(edge);
             }
         }
-        let limit = d.height.min(d.width) / 2.0;
-        if d.radius > limit {
+        let opaque = self.windows.as_ref().is_some_and(|w| !w.transparency);
+        for (name, _) in self.materials.iter().filter(|(_, m)| opaque && m.blur) {
             errors.push(format!(
-                "dock.radius: {} es más de la mitad del lado corto; máximo {limit}",
-                d.radius
+                "materials.{name}.blur: con `windows.transparency` en false, Windows no desenfoca"
             ));
         }
         if let Some(w) = &self.windows {
@@ -416,10 +433,82 @@ impl Theme {
     }
 }
 
+impl Theme {
+    fn check_surface(&self, s: &Surface, short: f32, at: &str, errors: &mut Vec<String>) {
+        if !self.materials.contains_key(&s.material) {
+            let names: Vec<_> = self.materials.keys().map(String::as_str).collect();
+            errors.push(format!(
+                "{at}.surface.material: {:?} no está en `materials`; hay {}",
+                s.material,
+                names.join(", ")
+            ));
+        }
+        if s.radius > short / 2.0 {
+            errors.push(format!(
+                "{at}.surface.radius: {} es más de la mitad del lado corto; máximo {}",
+                s.radius,
+                short / 2.0
+            ));
+        }
+    }
+
+    fn check_dock(&self, d: &Dock, at: &str, errors: &mut Vec<String>) {
+        self.check_surface(&d.surface, d.thickness, at, errors);
+        if d.icons.inset + d.icons.size > d.thickness {
+            errors.push(format!(
+                "{at}.icons: `inset` + `size` suman {}, más que `thickness` ({})",
+                d.icons.inset + d.icons.size,
+                d.thickness
+            ));
+        }
+        if d.length == Length::Fit {
+            if matches!(d.start, Start::Mark(_)) {
+                errors.push(format!(
+                    "{at}.start: \"mark\" solo cabe con `length` \"full\"; usa \"icon\""
+                ));
+            }
+            if d.clock.is_some() {
+                errors.push(format!("{at}.clock: solo cabe con `length` \"full\""));
+            }
+        }
+        let mut limit = |field: &str, size: f32, max: f32| {
+            if size > max {
+                errors.push(format!("{at}.{field}.size: {size} no cabe; máximo {max}"));
+            }
+        };
+        if let Start::Mark(m) = &d.start {
+            limit("start.style", m.style.size, d.thickness * 0.8);
+        }
+        if let Some(c) = &d.clock {
+            limit("clock.symbols", c.symbols.size, 24.0);
+            limit("clock.hour", c.hour.size, 48.0);
+            limit("clock.minute", c.minute.size, 48.0);
+        }
+        limit("label.style", d.label.style.size, d.label.height);
+        // Si se transparenta mucho, el contraste depende de lo que haya detrás.
+        let (text, back) = (d.label.style.color, d.label.background);
+        let contrast = text.opaque().contrast(back.opaque());
+        if back.a >= 0x80 && contrast < MIN_CONTRAST {
+            errors.push(format!(
+                "{at}.label.style.color: contraste {contrast:.1} con `background`, mínimo {MIN_CONTRAST}"
+            ));
+        }
+    }
+}
+
+impl Rgba {
+    fn opaque(self) -> Rgb {
+        Rgb::new(self.r, self.g, self.b)
+    }
+}
+
+fn schema() -> Value {
+    schemars::schema_for!(Theme).to_value()
+}
+
 /// Esquema JSON del formato, listo para guardar.
 pub fn schema_json() -> String {
-    let schema = schemars::schema_for!(Theme);
-    let mut text = serde_json::to_string_pretty(&schema).expect("un esquema siempre es JSON");
+    let mut text = serde_json::to_string_pretty(&schema()).expect("un esquema siempre es JSON");
     text.push('\n');
     text
 }
@@ -428,29 +517,35 @@ pub fn schema_json() -> String {
 mod tests {
     use super::*;
 
-    fn errors(from: &str, to: &str) -> Vec<String> {
-        assert!(
-            DEFAULT_THEME.contains(from),
-            "el tema ya no contiene {from}"
-        );
-        Theme::parse(&DEFAULT_THEME.replacen(from, to, 1))
-            .expect_err("debería ser inválido")
-            .0
+    /// Cambia un valor del tema incluido, señalado con un puntero JSON.
+    fn with(changes: &[(&str, Value)]) -> Result<Theme, ThemeError> {
+        let mut theme: Value = serde_json::from_str(DEFAULT_THEME).unwrap();
+        for (at, new) in changes {
+            let (parent, key) = at.rsplit_once('/').unwrap();
+            match theme.pointer_mut(parent).unwrap() {
+                Value::Array(items) => match key.parse::<usize>() {
+                    Ok(i) => items[i] = new.clone(),
+                    Err(_) => items.push(new.clone()),
+                },
+                parent => parent[key] = new.clone(),
+            }
+        }
+        Theme::parse(&theme.to_string())
+    }
+
+    fn problems(changes: &[(&str, Value)]) -> Vec<String> {
+        with(changes).expect_err("debería ser inválido").0
     }
 
     #[test]
-    fn builtin_theme_is_valid() {
-        let theme = Theme::builtin().unwrap();
-        assert_eq!(
-            theme.dock.shadow.color,
-            Rgba {
-                r: 0,
-                g: 0,
-                b: 0,
-                a: 90
+    fn included_themes_are_valid() {
+        Theme::builtin().unwrap();
+        for folder in std::fs::read_dir("themes").unwrap().flatten() {
+            let file = folder.path().join("theme.json");
+            if file.exists() {
+                Theme::load(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
             }
-        );
-        assert_eq!(theme.dock.margin(), 17.0);
+        }
     }
 
     #[test]
@@ -459,27 +554,77 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invented_properties() {
-        let e = errors("\"radius\"", "\"sparkles\": 9, \"radius\"");
-        assert!(e[0].contains("sparkles"), "{e:?}");
+    fn explains_the_old_format() {
+        let e = Theme::parse(r#"{ "version": 1, "name": "x", "dock": { "width": 560 } }"#)
+            .unwrap_err()
+            .0;
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].contains("pieces"), "{e:?}");
     }
 
     #[test]
     fn rejects_bad_colors() {
         for bad in ["red", "#FFF", "#GG000000", "#+0000000", "#ñ00000"] {
-            let e = errors("#0000005A", bad);
+            let e = problems(&[("/materials/glass/fill/top", bad.into())]);
+            assert!(e[0].starts_with("materials.glass.fill.top"), "{e:?}");
             assert!(e[0].contains("#RRGGBBAA"), "{e:?}");
         }
     }
 
     #[test]
     fn reports_every_problem_at_once() {
-        let text = DEFAULT_THEME
-            .replacen("\"version\": 1", "\"version\": 2", 1)
-            .replacen("\"width\": 560", "\"width\": 9999", 1)
-            .replacen("\"blur\": 14", "\"blur\": -1", 1);
-        let e = Theme::parse(&text).unwrap_err().0;
-        assert_eq!(e.len(), 3, "{e:?}");
+        let e = problems(&[
+            ("/sparkles", 9.into()),
+            ("/pieces/0/hover/grow", 3.into()),
+            ("/pieces/0/edge", "middle".into()),
+            ("/pieces/1/height", "alta".into()),
+            ("/pieces/-", serde_json::json!({ "type": "clippy" })),
+            ("/background/layers/0/path", serde_json::json!([[0.5]])),
+        ]);
+        for (at, why) in [
+            ("sobra \"sparkles\"", "materials"),
+            ("pieces[0].hover.grow", "entre 0 y 1"),
+            ("pieces[0].edge", "\"left\""),
+            ("pieces[1].height", "un número"),
+            ("pieces[4].type", "\"card\""),
+            ("background.layers[0].path[0]", "2 elementos"),
+        ] {
+            assert!(
+                e.iter().any(|e| e.starts_with(at) && e.contains(why)),
+                "falta {at} en {e:#?}"
+            );
+        }
+        assert_eq!(e.len(), 6, "{e:#?}");
+    }
+
+    #[test]
+    fn checks_rules_between_fields() {
+        for (at, value, why) in [
+            ("/pieces/0/surface/material", "oro".into(), "no está en"),
+            ("/pieces/0/surface/radius", 40.into(), "máximo 39"),
+            ("/pieces/0/icons/inset", 30.into(), "`thickness`"),
+            ("/pieces/0/edge", "top".into(), "ya hay otra pieza"),
+            ("/pieces/2/content/0/text", "{hora}".into(), "{time}"),
+            ("/windows/transparency", false.into(), "no desenfoca"),
+            (
+                "/pieces/0/label/style/color",
+                "#202020FF".into(),
+                "contraste",
+            ),
+        ] {
+            let e = problems(&[(at, value)]);
+            assert!(e[0].contains(why), "{at}: {e:?}");
+        }
+        // Un límite del esquema y una regla entre campos, juntos.
+        let e = problems(&[
+            ("/pieces/0/thickness", 999.into()),
+            ("/pieces/0/surface/material", "oro".into()),
+        ]);
+        assert_eq!(e.len(), 2, "{e:?}");
+        let mut theme: Value = serde_json::from_str(DEFAULT_THEME).unwrap();
+        theme["pieces"].as_array_mut().unwrap().remove(0);
+        let e = Theme::parse(&theme.to_string()).unwrap_err().0;
+        assert!(e[0].contains("exactamente un"), "{e:?}");
     }
 
     #[test]
@@ -491,14 +636,12 @@ mod tests {
 
     #[test]
     fn rejects_unreadable_colors() {
-        let e = errors("\"text\": \"#F1EEFF\"", "\"text\": \"#202020\"");
+        let e = problems(&[("/windows/titleBar/text", "#202020".into())]);
         assert!(e[0].starts_with("windows.titleBar.text"), "{e:?}");
         // Amarillo: bien en oscuro, ilegible en claro con texto blanco.
-        let yellow =
-            DEFAULT_THEME.replacen("\"accent\": \"#8B7CF6\"", "\"accent\": \"#FFE000\"", 1);
-        Theme::parse(&yellow).unwrap();
-        let light = yellow.replacen("\"dark\"", "\"light\"", 1);
-        let e = Theme::parse(&light).unwrap_err().0;
+        let yellow = ("/windows/accent", Value::from("#FFE000"));
+        with(std::slice::from_ref(&yellow)).unwrap();
+        let e = problems(&[yellow, ("/windows/mode", "light".into())]);
         assert!(e[0].starts_with("windows.accent"), "{e:?}");
     }
 
@@ -522,12 +665,6 @@ mod tests {
                 "{bad} debería rechazarse"
             );
         }
-    }
-
-    #[test]
-    fn rejects_a_radius_that_does_not_fit() {
-        let e = errors("\"radius\": 28", "\"radius\": 39");
-        assert!(e[0].contains("máximo 38"), "{e:?}");
     }
 
     /// Si falla: `cargo run --bin slop -- schema themes/theme.schema.json`

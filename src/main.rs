@@ -40,7 +40,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     // SAFETY: se llama antes de crear ninguna ventana.
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)? };
 
-    let _glass = Glass::show(&theme.dock)?;
+    let _glass = Glass::show(&theme)?;
 
     // Si hay un tema aplicado, seguimos pintando las ventanas que se abran.
     let _watcher = titlebars::Watcher::start();

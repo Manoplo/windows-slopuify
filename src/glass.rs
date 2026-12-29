@@ -32,7 +32,7 @@ use windows_numerics::{Vector2, Vector3};
 
 use crate::{
     snapshot,
-    theme::{Dock, Rgba},
+    theme::{Edge, Gradient, Rgba, Shadow, Theme},
     titlebars,
 };
 
@@ -63,6 +63,54 @@ impl From<Rgba> for Color {
     }
 }
 
+/// La píldora de la etapa 1, con el material del dock del tema.
+struct Style {
+    width: f32,
+    height: f32,
+    radius: f32,
+    bottom_gap: f32,
+    fill: Gradient,
+    edge: Edge,
+    shadow: Shadow,
+}
+
+impl From<&Theme> for Style {
+    fn from(theme: &Theme) -> Self {
+        let dock = theme.dock();
+        let material = theme.material(&dock.surface);
+        let clear = Rgba {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 0,
+        };
+        Self {
+            width: 560.0,
+            height: dock.thickness,
+            radius: dock.surface.radius,
+            bottom_gap: dock.margin,
+            fill: material.fill.clone(),
+            edge: material.edge.clone().unwrap_or(Edge {
+                width: 0.0,
+                top: clear,
+                bottom: clear,
+            }),
+            shadow: material.shadow.clone().unwrap_or(Shadow {
+                blur: 0.0,
+                offset_y: 0.0,
+                color: clear,
+            }),
+        }
+    }
+}
+
+impl Style {
+    /// Hueco alrededor para que la sombra quepa entera.
+    fn margin(&self) -> f32 {
+        (self.shadow.blur + self.shadow.offset_y).ceil()
+    }
+}
+
 /// Mientras este valor exista, el cristal se ve. Los campos con `_` no se usan
 /// directamente, pero soltarlos destruiría lo que hay en pantalla.
 pub struct Glass {
@@ -71,7 +119,8 @@ pub struct Glass {
 }
 
 impl Glass {
-    pub fn show(dock: &Dock) -> Result<Self> {
+    pub fn show(theme: &Theme) -> Result<Self> {
+        let dock = &Style::from(theme);
         PILL.set(Pill {
             margin: dock.margin(),
             width: dock.width,
@@ -124,7 +173,7 @@ impl Glass {
 }
 
 /// El equivalente al HTML + CSS del cristal, de abajo arriba.
-fn build_scene(c: &Compositor, dock: &Dock, scale: f32) -> Result<ContainerVisual> {
+fn build_scene(c: &Compositor, dock: &Style, scale: f32) -> Result<ContainerVisual> {
     let size = Vector2 {
         x: dock.width * scale,
         y: dock.height * scale,
@@ -169,7 +218,7 @@ fn build_scene(c: &Compositor, dock: &Dock, scale: f32) -> Result<ContainerVisua
     let tint = c.CreateSpriteVisual()?;
     tint.SetSize(size)?;
     tint.SetOffset(at_margin)?;
-    tint.SetBrush(&vertical_gradient(c, dock.tint.top, dock.tint.bottom)?)?;
+    tint.SetBrush(&vertical_gradient(c, dock.fill.top, dock.fill.bottom)?)?;
     round(c, &tint.cast()?, size, radius)?;
     layers.InsertAtTop(&tint)?;
 
@@ -284,7 +333,7 @@ fn create_window() -> Result<HWND> {
 }
 
 /// Centra la píldora abajo, dentro de la zona que no ocupa la barra de tareas.
-fn place_window(hwnd: HWND, dock: &Dock, scale: f32) -> Result<()> {
+fn place_window(hwnd: HWND, dock: &Style, scale: f32) -> Result<()> {
     let mut area = RECT::default();
     // SAFETY: SPI_GETWORKAREA escribe exactamente un RECT.
     unsafe {

@@ -1,0 +1,103 @@
+//! La escena: monta las piezas que pide el tema. No sabe de ningún tema concreto.
+
+use slopuify::theme::{Length, Piece, Side, Theme};
+use windows::{Win32::Foundation::RECT, core::Result};
+
+use crate::{
+    Cover, background::Background, bar::Bar, card::Card, dock::Dock, facts::Facts, shelf::Rack,
+    ui::*,
+};
+
+pub struct Scene {
+    dock: Dock,
+    bars: Vec<Bar>,
+    cards: Vec<Card>,
+    background: Option<Background>,
+}
+
+impl Scene {
+    pub fn new(ui: &mut Ui, screen: RECT, theme: &Theme) -> Result<Self> {
+        ui.font = theme.font.clone();
+        let ui = &*ui;
+        // Un dock lateral de borde a borde se queda la esquina; las barras empiezan tras él.
+        let spec = theme.dock();
+        let mut area = screen;
+        if spec.length == Length::Full {
+            let taken = ui.px(spec.thickness + 2.0 * spec.margin) as i32;
+            match spec.edge {
+                Side::Left => area.left += taken,
+                Side::Right => area.right -= taken,
+                Side::Top | Side::Bottom => {}
+            }
+        }
+        let (mut bars, mut cards) = (Vec::new(), Vec::new());
+        for piece in &theme.pieces {
+            match piece {
+                Piece::Bar(b) => bars.push(Bar::new(ui, area, theme, b)?),
+                Piece::Card(c) => cards.push(Card::new(ui, screen, theme, c)?),
+                Piece::Dock(_) => {}
+            }
+        }
+        // Lo último que se manda al fondo queda más atrás: después de las tarjetas.
+        let background = theme
+            .background
+            .as_ref()
+            .map(|b| Background::new(ui, screen, b))
+            .transpose()?;
+        Ok(Self {
+            dock: Dock::new(ui, screen, theme)?,
+            bars,
+            cards,
+            background,
+        })
+    }
+
+    pub fn pointer(&mut self, at: Option<(f32, f32)>) -> Result<()> {
+        self.dock.pointer(at)
+    }
+
+    pub fn click(&mut self) {
+        self.dock.click();
+    }
+
+    /// Un clic fuera de la balda. Devuelve si cayó en algo que lo atiende.
+    pub fn tap(&mut self, x: f32, y: f32) -> bool {
+        self.dock.tap(x, y) || self.bars.iter().any(|b| b.tap(x, y))
+    }
+
+    pub fn rack(&mut self) -> &mut dyn Rack {
+        &mut self.dock.shelf
+    }
+
+    /// Pone el dock al día con las apps. Devuelve si hay algo que animar.
+    pub fn sync(&mut self, ui: &Ui) -> Result<bool> {
+        self.dock.sync(ui)
+    }
+
+    pub fn second(&mut self, ui: &Ui, facts: &Facts) -> Result<()> {
+        self.dock.clock(ui, facts)?;
+        for card in &mut self.cards {
+            card.update(ui, facts)?;
+        }
+        self.front(ui, facts)
+    }
+
+    /// Ha cambiado la app activa.
+    pub fn front(&mut self, ui: &Ui, facts: &Facts) -> Result<()> {
+        self.bars.iter_mut().try_for_each(|b| b.update(ui, facts))
+    }
+
+    /// Un fotograma. Devuelve si queda algo moviéndose.
+    pub fn tick(&mut self, dt: f32) -> Result<bool> {
+        self.dock.tick(dt)
+    }
+
+    pub fn cover(&mut self, cover: &Cover) {
+        if let Some(b) = &mut self.background {
+            b.pause(*cover != Cover::None);
+        }
+        let visible = *cover != Cover::Fullscreen;
+        self.dock.show(visible);
+        self.bars.iter().for_each(|b| b.show(visible));
+    }
+}

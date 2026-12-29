@@ -1,0 +1,161 @@
+//! El fondo vivo. Lo mueve el compositor: nuestro proceso no trabaja.
+
+use slopuify::theme::{Background as Spec, Cutout, Glow, Layer, Rgba, Stroke};
+use windows::{
+    UI::Composition::{Desktop::DesktopWindowTarget, *},
+    Win32::Foundation::RECT,
+    core::{HSTRING, Interface, Result},
+};
+use windows_numerics::Vector2;
+
+use crate::ui::*;
+
+/// Lo que se anima sin fin en cada capa.
+const DRIFT: &str = "Offset";
+const SWAY: &str = "RotationAngleInDegrees";
+
+pub struct Background {
+    _target: DesktopWindowTarget,
+    moving: Vec<(SpriteVisual, &'static str)>,
+    paused: bool,
+}
+
+impl Background {
+    pub fn new(ui: &Ui, screen: RECT, spec: &Spec) -> Result<Self> {
+        let hwnd = create_window(Role::Plain, screen, false)?;
+        let size = v2(
+            (screen.right - screen.left) as f32,
+            (screen.bottom - screen.top) as f32,
+        );
+        let root = ui.c.CreateContainerVisual()?;
+        root.SetSize(size)?;
+        root.SetClip(&ui.c.CreateInsetClip()?)?;
+        // Primero se conecta: una animación que arranca suelta no llega a su destino.
+        let target = ui.attach(hwnd, &root)?;
+        ui.fade_in(&root.cast()?, 0, spec.fade.max(1) as u64)?;
+        let layers = root.Children()?;
+        layers.InsertAtTop(&ui.solid(size.x, size.y, opaque(spec.color))?)?;
+
+        let mut moving = Vec::new();
+        for layer in &spec.layers {
+            match layer {
+                Layer::Glow(g) => {
+                    let v = glow(ui, size, g, &layers)?;
+                    moving.push((v, DRIFT));
+                }
+                Layer::Cutout(c) => {
+                    let v = cutout(ui, size, c, &layers)?;
+                    moving.push((v, SWAY));
+                }
+                Layer::Stroke(s) => stroke(ui, size, s, &layers)?,
+            }
+        }
+        to_back(hwnd)?;
+        Ok(Self {
+            _target: target,
+            moving,
+            paused: false,
+        })
+    }
+
+    pub fn pause(&mut self, paused: bool) {
+        if self.paused == paused {
+            return;
+        }
+        self.paused = paused;
+        for (visual, property) in &self.moving {
+            // Una capa quieta no tiene animación que parar.
+            if let Ok(c) = visual.TryGetAnimationController(&HSTRING::from(*property)) {
+                let _ = if paused { c.Pause() } else { c.Resume() };
+            }
+        }
+    }
+}
+
+fn glow(ui: &Ui, screen: Vector2, g: &Glow, layers: &VisualCollection) -> Result<SpriteVisual> {
+    let side = g.size * screen.y;
+    let brush = ui.c.CreateRadialGradientBrush()?;
+    for (at, alpha) in [(0.0, 1.0), (0.35, 0.72), (0.7, 0.2), (1.0, 0.0)] {
+        let stop = Rgba {
+            a: (g.color.a as f32 * alpha) as u8,
+            ..g.color
+        };
+        brush.ColorStops()?.Append(
+            &ui.c
+                .CreateColorGradientStopWithOffsetAndColor(at, stop.into())?,
+        )?;
+    }
+    let v = ui.c.CreateSpriteVisual()?;
+    v.SetSize(v2(side, side))?;
+    v.SetBrush(&brush)?;
+    layers.InsertAtTop(&v)?;
+
+    let at = |[x, y]: [f32; 2]| v3(x * screen.x - side / 2.0, y * screen.y - side / 2.0);
+    v.SetOffset(at(g.path[0]))?;
+    if g.path.len() > 1 {
+        let drift = ui.c.CreateVector3KeyFrameAnimation()?;
+        let ease = ui.sway()?;
+        for (i, point) in g.path.iter().chain([&g.path[0]]).enumerate() {
+            let moment = i as f32 / g.path.len() as f32;
+            drift.InsertKeyFrameWithEasingFunction(moment, at(*point), &ease)?;
+        }
+        drift.SetDuration(ms(g.seconds as u64 * 1000))?;
+        drift.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+        v.StartAnimation(&HSTRING::from(DRIFT), &drift)?;
+    }
+    Ok(v)
+}
+
+fn cutout(ui: &Ui, screen: Vector2, c: &Cutout, layers: &VisualCollection) -> Result<SpriteVisual> {
+    let r = c.radius * screen.y;
+    // La curva puede salirse un poco de los puntos por los que pasa.
+    let widest = c.outline.iter().fold(1.0f32, |a, b| a.max(*b));
+    let side = (r * widest * 2.2).ceil();
+    let shape = ui.canvas(side, side)?;
+    ui.draw(&shape, |pen| {
+        let points = blob(side / 2.0, side / 2.0, r, &c.outline);
+        pen.curve(&points, true, 0.0, c.color.into())
+    })?;
+    let v = shape.visual;
+    v.SetCenterPoint(v3(side / 2.0, side / 2.0))?;
+    layers.InsertAtTop(&v)?;
+    let at = v3(c.x * screen.x - side / 2.0, c.y * screen.y - side / 2.0);
+    ui.enter(&v.cast()?, at, c.enter.as_ref())?;
+
+    if c.swing != 0.0 {
+        let sway = ui.c.CreateScalarKeyFrameAnimation()?;
+        let ease = ui.sway()?;
+        for (at, angle) in [(0.0, 0.0), (0.5, c.swing), (1.0, 0.0)] {
+            sway.InsertKeyFrameWithEasingFunction(at, angle, &ease)?;
+        }
+        sway.SetDuration(ms(c.seconds as u64 * 1000))?;
+        sway.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+        v.StartAnimation(&HSTRING::from(SWAY), &sway)?;
+    }
+    Ok(v)
+}
+
+fn stroke(ui: &Ui, screen: Vector2, s: &Stroke, layers: &VisualCollection) -> Result<()> {
+    let points: Vec<_> = s
+        .points
+        .iter()
+        .map(|[x, y]| v2(x * screen.x, y * screen.y))
+        .collect();
+    // La textura, justa: el trazo, su grosor y lo que la curva se sale de los puntos.
+    let bounds = |pick: fn(&Vector2) -> f32| {
+        let (low, high) = points
+            .iter()
+            .map(pick)
+            .fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v), b.max(v)));
+        let pad = (high - low) * 0.15 + s.width * ui.scale;
+        ((low - pad).floor(), (high - low + 2.0 * pad).ceil())
+    };
+    let ((left, w), (top, h)) = (bounds(|p| p.x), bounds(|p| p.y));
+    let line = ui.canvas(w, h)?;
+    ui.draw(&line, |pen| {
+        let local: Vec<_> = points.iter().map(|p| v2(p.x - left, p.y - top)).collect();
+        pen.curve(&local, false, ui.px(s.width).max(1.0), s.color.into())
+    })?;
+    layers.InsertAtTop(&line.visual)?;
+    ui.enter(&line.visual.cast()?, v3(left, top), s.enter.as_ref())
+}

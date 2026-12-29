@@ -1,6 +1,6 @@
 {
   "$schema": "../theme.schema.json",
-  "version": 1,
+  "version": 2,
   "name": "Clay",
   "wallpaper": "wallpaper.png",
   "windows": {
@@ -9,13 +9,100 @@
     "accent": "#C6613F",
     "titleBar": { "background": "#F0EEE6", "text": "#141413", "border": "#D97757" }
   },
-  "dock": {
-    "width": 560,
-    "height": 76,
-    "radius": 0,
-    "bottomGap": 0,
-    "shadow": { "blur": 0, "offsetY": 0, "color": "#00000000" },
-    "tint": { "top": "#F0EEE6FF", "bottom": "#F0EEE6FF" },
-    "edge": { "width": 1, "top": "#DAD7CBFF", "bottom": "#DAD7CBFF" }
-  }
+  "font": "Sitka Display",
+  "materials": {
+    "card": {
+      "fill": { "top": "#F0EEE6FF", "bottom": "#F0EEE6FF" },
+      "edge": { "width": 1, "top": "#DAD7CBFF", "bottom": "#DAD7CBFF" }
+    }
+  },
+  "background": {
+    "color": "#FAF9F5",
+    "fade": 500,
+    "layers": [
+      {
+        "type": "cutout", "color": "#E8D6B8FF", "x": 0.7356, "y": 0.44, "radius": 0.33,
+        "outline": [1.0, 0.94, 1.04, 0.98, 0.9, 1.02, 1.06],
+        "swing": 9, "seconds": 26,
+        "enter": { "from": "right", "distance": 160, "delay": 200 }
+      },
+      {
+        "type": "cutout", "color": "#D97757FF", "x": 0.8481, "y": 0.63, "radius": 0.23,
+        "outline": [1.05, 0.98, 0.86, 1.02, 1.1, 0.9],
+        "swing": -12, "seconds": 21,
+        "enter": { "from": "right", "distance": 160, "delay": 310 }
+      },
+      {
+        "type": "cutout", "color": "#6A9BCCFF", "x": 0.6175, "y": 0.7, "radius": 0.12,
+        "outline": [1.0, 0.96, 1.05, 0.95, 1.02],
+        "swing": 10, "seconds": 17,
+        "enter": { "from": "right", "distance": 160, "delay": 420 }
+      },
+      {
+        "type": "cutout", "color": "#788C5DFF", "x": 0.865, "y": 0.27, "radius": 0.13,
+        "outline": [1.15, 0.55, 1.05, 0.6, 1.2, 0.5, 1.1, 0.58, 1.0, 0.55, 1.12, 0.6, 1.05, 0.52],
+        "swing": 24, "seconds": 24,
+        "enter": { "from": "right", "distance": 160, "delay": 530 }
+      },
+      {
+        "type": "stroke", "color": "#141413FF", "width": 5,
+        "points": [[0.6089, 0.628], [0.6508, 0.492], [0.6892, 0.58], [0.7206, 0.684], [0.7589, 0.548], [0.7485, 0.428], [0.7136, 0.5], [0.7763, 0.628], [0.8391, 0.572], [0.881, 0.436], [0.9298, 0.484]],
+        "enter": { "delay": 800 }
+      }
+    ]
+  },
+  "pieces": [
+    {
+      "type": "dock",
+      "edge": "left",
+      "length": "full",
+      "thickness": 84,
+      "surface": { "material": "card" },
+      "icons": { "size": 36, "gap": 26, "inset": 24, "print": { "ink": "#262420", "paper": "#FAF9F5" } },
+      "start": {
+        "type": "mark",
+        "text": "S",
+        "style": { "size": 46, "weight": 600, "color": "#141413FF" },
+        "dot": "#D97757FF"
+      },
+      "hover": { "shift": 4 },
+      "click": "nudge",
+      "speed": 26,
+      "marker": { "color": "#D97757FF", "thickness": 5, "open": 7, "front": 34, "hover": 20 },
+      "separator": { "color": "#DAD7CBFF", "thickness": 1, "length": 34, "space": 18 },
+      "label": {
+        "style": { "size": 19, "weight": 500, "color": "#FAF9F5FF" },
+        "background": "#141413FF",
+        "remove": "#D97757FF",
+        "height": 40,
+        "padding": 14.5,
+        "stripe": "#D97757FF",
+        "gap": 10,
+        "slide": 22
+      },
+      "clock": {
+        "rule": "#DAD7CBFF",
+        "symbols": { "font": "Segoe Fluent Icons", "size": 16, "color": "#706E64FF" },
+        "hour": { "size": 32, "weight": 600, "color": "#141413FF" },
+        "minute": { "size": 32, "color": "#D97757FF" }
+      },
+      "enter": { "from": "left", "distance": 84, "delay": 100 }
+    },
+    {
+      "type": "card",
+      "anchor": "left",
+      "x": 234,
+      "y": -20,
+      "width": 1000,
+      "height": 340,
+      "every": 5,
+      "content": [
+        { "type": "text", "text": "{greeting}.", "x": 0, "y": 92, "style": { "size": 128, "color": "#141413FF" } },
+        { "type": "text", "text": "Es {date}.", "x": 6, "y": 196, "style": { "size": 38, "italic": true, "color": "#706E64FF" } },
+        { "type": "line", "value": "day", "x": 8, "y": 263, "width": 620, "thickness": 4, "trackThickness": 2, "color": "#D97757FF", "track": "#DAD7CBFF" },
+        { "type": "text", "text": "{mood}: {cpu} % de CPU y {ram} % de memoria.", "x": 8, "y": 302, "style": { "size": 21, "color": "#141413FF" } }
+      ],
+      "enter": { "from": "bottom", "distance": 40, "delay": 300 }
+    }
+  ]
 }

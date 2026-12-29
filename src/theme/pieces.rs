@@ -1,0 +1,710 @@
+//! El catálogo: las piezas con las que un tema compone el escritorio.
+//!
+//! Los límites (`range`, `length`) se declaran una sola vez, aquí. `check.rs` los lee
+//! del esquema que sale de estas `struct`.
+
+use schemars::JsonSchema;
+use serde::Deserialize;
+
+use super::{Rgb, Rgba};
+
+/// Un borde de la pantalla.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum Side {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+/// De qué está hecha una superficie. Con `blur` es cristal; sin él, papel o plástico.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Material {
+    /// Desenfoca lo que hay detrás. Necesita `windows.transparency`.
+    #[serde(default)]
+    pub blur: bool,
+    /// Color de la superficie. Sobre cristal, un velo: con alfa alto deja de parecerlo.
+    pub fill: Gradient,
+    #[serde(default)]
+    pub edge: Option<Edge>,
+    #[serde(default)]
+    pub shadow: Option<Shadow>,
+}
+
+impl Material {
+    /// Hueco alrededor de la superficie para que la sombra quepa entera.
+    pub fn margin(&self) -> f32 {
+        self.shadow
+            .as_ref()
+            .map_or(0.0, |s| (s.blur + s.offset_y).ceil())
+    }
+}
+
+/// Degradado vertical.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Gradient {
+    pub top: Rgba,
+    pub bottom: Rgba,
+}
+
+/// Línea del contorno. Más clara arriba que abajo parece luz cenital. En una pieza
+/// pegada a los bordes de la pantalla solo se dibuja el lado que da al escritorio.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Edge {
+    #[schemars(range(min = 0, max = 4))]
+    pub width: f32,
+    pub top: Rgba,
+    pub bottom: Rgba,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Shadow {
+    /// Difuminado.
+    #[schemars(range(min = 0, max = 64))]
+    pub blur: f32,
+    /// Desplazamiento hacia abajo.
+    #[schemars(range(min = 0, max = 32))]
+    pub offset_y: f32,
+    pub color: Rgba,
+}
+
+/// La superficie de una pieza.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Surface {
+    /// Nombre de uno de los `materials` del tema.
+    #[schemars(length(min = 1, max = 40))]
+    pub material: String,
+    /// Radio de las esquinas. Como mucho, la mitad del lado corto.
+    #[schemars(range(min = 0, max = 80))]
+    #[serde(default)]
+    pub radius: f32,
+    /// Capa extra entre el fondo y el color, para que el texto se lea mejor.
+    #[serde(default)]
+    pub shade: Option<Rgba>,
+}
+
+/// Aspecto de un texto.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TextStyle {
+    /// Tipografía instalada en Windows. Por defecto, la `font` del tema. Con
+    /// «Segoe Fluent Icons» el texto son símbolos: \uE701 es la red y \uE767, el volumen.
+    #[schemars(length(min = 1, max = 60))]
+    #[serde(default)]
+    pub font: Option<String>,
+    #[schemars(range(min = 8, max = 300))]
+    pub size: f32,
+    #[schemars(range(min = 100, max = 900))]
+    #[serde(default = "regular")]
+    pub weight: i32,
+    #[serde(default)]
+    pub italic: bool,
+    pub color: Rgba,
+}
+
+fn regular() -> i32 {
+    400
+}
+
+/// Cómo aparece una pieza al poner el tema.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Enter {
+    /// Lado desde el que se desliza. Sin él, solo se funde.
+    #[serde(default)]
+    pub from: Option<Side>,
+    #[schemars(range(min = 0, max = 400))]
+    #[serde(default = "enter_distance")]
+    pub distance: f32,
+    /// Milisegundos de espera.
+    #[schemars(range(min = 0, max = 3000))]
+    #[serde(default)]
+    pub delay: u32,
+}
+
+fn enter_distance() -> f32 {
+    120.0
+}
+
+/// Lo que hay encima del fondo.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Piece {
+    Dock(Box<Dock>),
+    Bar(Bar),
+    Card(Card),
+}
+
+// ---------------------------------------------------------------- dock
+
+/// Las apps del usuario. Obligatorio, y solo uno: sustituye a la barra de Windows.
+/// Qué apps lleva no se dice aquí: las elige el usuario.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Dock {
+    pub edge: Side,
+    pub length: Length,
+    #[schemars(range(min = 40, max = 160))]
+    pub thickness: f32,
+    /// Distancia al borde de la pantalla. Con 0 queda pegado.
+    #[schemars(range(min = 0, max = 60))]
+    #[serde(default)]
+    pub margin: f32,
+    pub surface: Surface,
+    pub icons: Icons,
+    pub start: Start,
+    #[serde(default)]
+    pub hover: Hover,
+    /// Qué hace el icono al pulsarlo.
+    #[serde(default)]
+    pub click: Click,
+    /// Rapidez del movimiento: 15 es suave y 30, seco.
+    #[schemars(range(min = 5, max = 60))]
+    #[serde(default = "speed")]
+    pub speed: f32,
+    /// Marca de las apps abiertas. Sin ella no se distinguen.
+    #[serde(default)]
+    pub marker: Option<Marker>,
+    pub separator: Separator,
+    pub label: Label,
+    /// Hora y accesos a red y notificaciones, al final. Solo con `length` «full».
+    #[serde(default)]
+    pub clock: Option<DockClock>,
+    #[serde(default)]
+    pub enter: Option<Enter>,
+}
+
+fn speed() -> f32 {
+    20.0
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum Length {
+    /// Lo justo para las apps, centrado.
+    Fit,
+    /// Todo el borde de la pantalla.
+    Full,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Icons {
+    #[schemars(range(min = 20, max = 96))]
+    pub size: f32,
+    #[schemars(range(min = 0, max = 60))]
+    pub gap: f32,
+    /// Del lado exterior del dock al icono. `inset` + `size` no pueden pasar de `thickness`.
+    #[schemars(range(min = 0, max = 100))]
+    pub inset: f32,
+    /// Hueco entre las apps y los extremos del dock.
+    #[schemars(range(min = 0, max = 60))]
+    #[serde(default = "icon_padding")]
+    pub padding: f32,
+    /// Iconos impresos en una sola tinta, que recuperan el color con el ratón encima.
+    /// Sin esto, siempre van a color.
+    #[serde(default)]
+    pub print: Option<Print>,
+}
+
+fn icon_padding() -> f32 {
+    16.0
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Print {
+    /// Color de las zonas oscuras del icono.
+    pub ink: Rgb,
+    /// Color de las zonas claras.
+    pub paper: Rgb,
+}
+
+/// El botón de Inicio.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Start {
+    Icon(StartIcon),
+    Mark(StartMark),
+}
+
+/// Un icono más, el primero: cuatro ventanitas sobre una placa.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StartIcon {
+    pub plate: Rgba,
+    pub panes: [Rgba; 4],
+}
+
+/// Una letra o símbolo al principio del dock. Solo con `length` «full».
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StartMark {
+    #[schemars(length(min = 1, max = 3))]
+    pub text: String,
+    pub style: TextStyle,
+    /// Color del punto que sigue al texto.
+    #[serde(default)]
+    pub dot: Option<Rgba>,
+}
+
+/// Con el ratón encima.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Hover {
+    /// Cuánto crece el icono: 0 nada, 1 el doble.
+    #[schemars(range(min = 0, max = 1))]
+    #[serde(default)]
+    pub grow: f32,
+    /// Hasta dónde contagia el crecimiento a sus vecinos.
+    #[schemars(range(min = 20, max = 300))]
+    #[serde(default = "reach")]
+    pub reach: f32,
+    /// Cuánto se asoma hacia el escritorio.
+    #[schemars(range(min = 0, max = 20))]
+    #[serde(default)]
+    pub shift: f32,
+}
+
+fn reach() -> f32 {
+    74.0
+}
+
+impl Default for Hover {
+    fn default() -> Self {
+        Self {
+            grow: 0.0,
+            reach: reach(),
+            shift: 0.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum Click {
+    #[default]
+    None,
+    /// Rebota mientras se abre la app.
+    Bounce,
+    /// Da un toque hacia el escritorio.
+    Nudge,
+}
+
+/// Marca junto al icono. Su largo dice cómo está la app; si coinciden varios casos,
+/// manda el mayor.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Marker {
+    pub color: Rgba,
+    #[schemars(range(min = 1, max = 12))]
+    pub thickness: f32,
+    /// Del lado exterior del dock a la marca.
+    #[schemars(range(min = 0, max = 100))]
+    #[serde(default)]
+    pub inset: f32,
+    /// Extremos redondos. Con largos iguales a `thickness` es un punto.
+    #[serde(default)]
+    pub round: bool,
+    /// Largo si está abierta.
+    #[schemars(range(min = 0, max = 80))]
+    pub open: f32,
+    /// Largo si es la app activa.
+    #[schemars(range(min = 0, max = 80))]
+    pub front: f32,
+    /// Largo con el ratón encima, aunque esté cerrada.
+    #[schemars(range(min = 0, max = 80))]
+    #[serde(default)]
+    pub hover: f32,
+}
+
+/// Entre las apps del usuario y las demás que estén abiertas.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Separator {
+    pub color: Rgba,
+    #[schemars(range(min = 0, max = 6))]
+    pub thickness: f32,
+    #[schemars(range(min = 0, max = 160))]
+    pub length: f32,
+    /// Espacio que añade entre los dos grupos.
+    #[schemars(range(min = 0, max = 60))]
+    pub space: f32,
+}
+
+/// El nombre de la app señalada.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Label {
+    pub style: TextStyle,
+    pub background: Rgba,
+    /// Color de «Quitar», al arrastrar una app fuera del dock.
+    pub remove: Rgba,
+    #[schemars(range(min = 16, max = 80))]
+    pub height: f32,
+    #[schemars(range(min = 0, max = 40))]
+    pub padding: f32,
+    #[schemars(range(min = 0, max = 40))]
+    #[serde(default)]
+    pub radius: f32,
+    /// Color de una franja a la izquierda.
+    #[serde(default)]
+    pub stripe: Option<Rgba>,
+    /// Distancia al dock o al icono, lo que más sobresalga.
+    #[schemars(range(min = 0, max = 60))]
+    #[serde(default = "label_gap")]
+    pub gap: f32,
+    /// Cuánto se desliza al aparecer.
+    #[schemars(range(min = 0, max = 60))]
+    #[serde(default = "label_slide")]
+    pub slide: f32,
+}
+
+fn label_gap() -> f32 {
+    10.0
+}
+fn label_slide() -> f32 {
+    4.0
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DockClock {
+    /// Línea que lo separa de las apps.
+    pub rule: Rgba,
+    /// Símbolos de red y volumen; `size` hasta 24.
+    pub symbols: TextStyle,
+    /// `size` hasta 48.
+    pub hour: TextStyle,
+    /// `size` hasta 48.
+    pub minute: TextStyle,
+}
+
+// ---------------------------------------------------------------- bar
+
+/// Barra de textos a lo ancho de la pantalla. Las ventanas maximizadas la respetan.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Bar {
+    pub edge: BarEdge,
+    #[schemars(range(min = 24, max = 100))]
+    pub height: f32,
+    /// Distancia al borde de la pantalla.
+    #[schemars(range(min = 0, max = 60))]
+    #[serde(default)]
+    pub margin: f32,
+    /// Distancia a los lados.
+    #[schemars(range(min = 0, max = 800))]
+    #[serde(default)]
+    pub side_margin: f32,
+    pub surface: Surface,
+    #[schemars(range(min = 0, max = 60))]
+    #[serde(default = "bar_padding")]
+    pub padding: f32,
+    #[schemars(length(max = 8))]
+    #[serde(default)]
+    pub left: Vec<BarItem>,
+    #[schemars(length(max = 8))]
+    #[serde(default)]
+    pub center: Vec<BarItem>,
+    #[schemars(length(max = 8))]
+    #[serde(default)]
+    pub right: Vec<BarItem>,
+    #[serde(default)]
+    pub enter: Option<Enter>,
+}
+
+fn bar_padding() -> f32 {
+    20.0
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum BarEdge {
+    Top,
+    Bottom,
+}
+
+impl From<BarEdge> for Side {
+    fn from(edge: BarEdge) -> Self {
+        match edge {
+            BarEdge::Top => Self::Top,
+            BarEdge::Bottom => Self::Bottom,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BarItem {
+    /// Admite los datos entre llaves; ver `text` en las tarjetas.
+    #[schemars(length(min = 1, max = 120))]
+    pub text: String,
+    pub style: TextStyle,
+    /// Hueco con el elemento anterior.
+    #[schemars(range(min = 0, max = 200))]
+    #[serde(default = "item_gap")]
+    pub gap: f32,
+    /// Panel de Windows que abre al pulsarlo.
+    #[serde(default)]
+    pub opens: Option<Opens>,
+}
+
+fn item_gap() -> f32 {
+    24.0
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum Opens {
+    /// El menú Inicio.
+    Start,
+    /// Red, volumen y brillo.
+    Controls,
+    /// Notificaciones y calendario.
+    Notifications,
+}
+
+// ---------------------------------------------------------------- card
+
+/// Tarjeta sobre el escritorio, detrás de las ventanas: un reloj, unos medidores o una
+/// frase suelta. Sin `surface` no se ve la tarjeta, solo su contenido.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Card {
+    pub anchor: Anchor,
+    /// Desplazamiento desde `anchor`. En los lados, hacia dentro de la pantalla; en el
+    /// centro, hacia la derecha.
+    #[schemars(range(min = -4000, max = 4000))]
+    pub x: f32,
+    /// Igual que `x`: arriba y abajo, hacia dentro; en el centro, hacia abajo.
+    #[schemars(range(min = -4000, max = 4000))]
+    pub y: f32,
+    #[schemars(range(min = 40, max = 2000))]
+    pub width: f32,
+    #[schemars(range(min = 20, max = 1400))]
+    pub height: f32,
+    #[serde(default)]
+    pub surface: Option<Surface>,
+    /// Si se puede arrastrar con el ratón.
+    #[serde(default)]
+    pub movable: bool,
+    /// Segundos entre cambios. Las frases cansan si cambian cada segundo.
+    #[schemars(range(min = 1, max = 60))]
+    #[serde(default = "every")]
+    pub every: u32,
+    #[schemars(length(min = 1, max = 24))]
+    pub content: Vec<Element>,
+    #[serde(default)]
+    pub enter: Option<Enter>,
+}
+
+fn every() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum Anchor {
+    TopLeft,
+    Top,
+    TopRight,
+    Left,
+    Center,
+    Right,
+    BottomLeft,
+    Bottom,
+    BottomRight,
+}
+
+/// Contenido de una tarjeta. Las posiciones se cuentan desde su esquina superior
+/// izquierda.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Element {
+    Text(TextElement),
+    Ring(Ring),
+    Line(Line),
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TextElement {
+    /// Una línea de texto. Entre llaves, datos vivos: {time} 09:05, {hour}, {minute},
+    /// {date} «lunes, 28 de diciembre», {greeting} «Buenos días», {cpu} y {ram} de 0 a
+    /// 100, {mood} «El equipo está tranquilo», {app} título de la ventana activa.
+    #[schemars(length(min = 1, max = 200))]
+    pub text: String,
+    #[schemars(range(min = 0, max = 2000))]
+    pub x: f32,
+    /// Centro vertical del texto.
+    #[schemars(range(min = 0, max = 1400))]
+    pub y: f32,
+    /// Qué parte del texto queda en `x`.
+    #[serde(default)]
+    pub align: Align,
+    pub style: TextStyle,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum Align {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+/// Un dato que se puede medir.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum Gauge {
+    Cpu,
+    Ram,
+    /// La parte del día que ha pasado.
+    Day,
+}
+
+/// Medidor circular.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Ring {
+    pub value: Gauge,
+    /// Centro.
+    #[schemars(range(min = 0, max = 2000))]
+    pub x: f32,
+    #[schemars(range(min = 0, max = 1400))]
+    pub y: f32,
+    #[schemars(range(min = 6, max = 600))]
+    pub radius: f32,
+    #[schemars(range(min = 1, max = 80))]
+    pub thickness: f32,
+    pub color: Rgba,
+    /// Color de la parte vacía.
+    pub track: Rgba,
+}
+
+/// Medidor en línea recta, de izquierda a derecha.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Line {
+    pub value: Gauge,
+    #[schemars(range(min = 0, max = 2000))]
+    pub x: f32,
+    /// Centro vertical.
+    #[schemars(range(min = 0, max = 1400))]
+    pub y: f32,
+    #[schemars(range(min = 10, max = 2000))]
+    pub width: f32,
+    #[schemars(range(min = 1, max = 80))]
+    pub thickness: f32,
+    pub color: Rgba,
+    /// Color de la parte vacía.
+    pub track: Rgba,
+    /// Grosor de la parte vacía. Por defecto, `thickness`.
+    #[schemars(range(min = 1, max = 80))]
+    #[serde(default)]
+    pub track_thickness: Option<f32>,
+}
+
+// ---------------------------------------------------------------- fondo
+
+/// Fondo vivo, delante del `wallpaper`. Se para con una ventana maximizada delante.
+///
+/// Las posiciones son fracciones de la pantalla, de 0 a 1 desde la esquina superior
+/// izquierda; los tamaños, fracciones de su altura.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Background {
+    pub color: Rgb,
+    /// Milisegundos que tarda en aparecer.
+    #[schemars(range(min = 0, max = 3000))]
+    #[serde(default = "fade")]
+    pub fade: u32,
+    /// De atrás adelante.
+    #[schemars(length(max = 16))]
+    #[serde(default)]
+    pub layers: Vec<Layer>,
+}
+
+fn fade() -> u32 {
+    500
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Layer {
+    Glow(Glow),
+    Cutout(Cutout),
+    Stroke(Stroke),
+}
+
+/// Mancha de luz difusa a la deriva.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Glow {
+    pub color: Rgba,
+    /// Diámetro.
+    #[schemars(range(min = 0.05, max = 4))]
+    pub size: f32,
+    /// Puntos [x, y] por los que pasa el centro, en bucle. Con uno solo, no se mueve.
+    #[schemars(length(min = 1, max = 8), inner(inner(range(min = -2, max = 3))))]
+    pub path: Vec<[f32; 2]>,
+    /// Lo que tarda en dar la vuelta.
+    #[schemars(range(min = 5, max = 600))]
+    #[serde(default = "seconds")]
+    pub seconds: u32,
+}
+
+/// Forma de color plano, como cortada con tijera.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Cutout {
+    pub color: Rgba,
+    /// Centro.
+    #[schemars(range(min = -1, max = 2))]
+    pub x: f32,
+    #[schemars(range(min = -1, max = 2))]
+    pub y: f32,
+    #[schemars(range(min = 0.01, max = 1.5))]
+    pub radius: f32,
+    /// Silueta: cuánto se aleja del centro en cada dirección, girando. 1 es `radius`.
+    /// Todo 1 da un círculo; alternar 1.1 y 0.6, una estrella.
+    #[schemars(length(min = 3, max = 48), inner(range(min = 0.1, max = 2)))]
+    pub outline: Vec<f32>,
+    /// Grados que se balancea.
+    #[schemars(range(min = -180, max = 180))]
+    #[serde(default)]
+    pub swing: f32,
+    /// Lo que tarda en ir y volver.
+    #[schemars(range(min = 5, max = 600))]
+    #[serde(default = "seconds")]
+    pub seconds: u32,
+    #[serde(default)]
+    pub enter: Option<Enter>,
+}
+
+/// Trazo suave que pasa por varios puntos.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Stroke {
+    pub color: Rgba,
+    /// Grosor, en píxeles lógicos.
+    #[schemars(range(min = 0.5, max = 80))]
+    pub width: f32,
+    /// Puntos [x, y].
+    #[schemars(length(min = 2, max = 48), inner(inner(range(min = -1, max = 2))))]
+    pub points: Vec<[f32; 2]>,
+    #[serde(default)]
+    pub enter: Option<Enter>,
+}
+
+fn seconds() -> u32 {
+    30
+}

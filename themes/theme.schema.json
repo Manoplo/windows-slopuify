@@ -1,117 +1,152 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Theme",
-  "description": "Tema de Slopuify. Todas las medidas son píxeles lógicos, como los `px` de CSS.",
-  "type": "object",
-  "properties": {
-    "$schema": {
-      "description": "Ruta al esquema, para que el editor autocomplete. Slopuify la ignora.",
-      "type": [
-        "string",
-        "null"
-      ],
-      "default": null
-    },
-    "dock": {
-      "$ref": "#/$defs/Dock"
-    },
-    "name": {
-      "description": "Nombre visible del tema.",
-      "type": "string",
-      "maxLength": 40,
-      "minLength": 1
-    },
-    "version": {
-      "description": "Versión del formato. Por ahora siempre 1.",
-      "type": "integer",
-      "format": "uint32",
-      "maximum": 1,
-      "minimum": 1
-    },
-    "wallpaper": {
-      "description": "Imagen de fondo, dentro de la carpeta del tema. Opcional.",
-      "type": [
-        "string",
-        "null"
-      ],
-      "default": null,
-      "maxLength": 200,
-      "minLength": 1
-    },
-    "windows": {
-      "description": "Colores del propio Windows. Opcional: sin esta parte, no se tocan.",
-      "anyOf": [
-        {
-          "$ref": "#/$defs/WindowsColors"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    }
-  },
-  "additionalProperties": false,
-  "required": [
-    "version",
-    "name",
-    "dock"
-  ],
   "$defs": {
-    "Dock": {
-      "description": "Píldora de cristal en la parte inferior. El fondo desenfocado lo pone Windows.",
-      "type": "object",
+    "Align": {
+      "enum": [
+        "left",
+        "center",
+        "right"
+      ],
+      "type": "string"
+    },
+    "Anchor": {
+      "enum": [
+        "top-left",
+        "top",
+        "top-right",
+        "left",
+        "center",
+        "right",
+        "bottom-left",
+        "bottom",
+        "bottom-right"
+      ],
+      "type": "string"
+    },
+    "Background": {
+      "additionalProperties": false,
+      "description": "Fondo vivo, delante del `wallpaper`. Se para con una ventana maximizada delante.\n\nLas posiciones son fracciones de la pantalla, de 0 a 1 desde la esquina superior\nizquierda; los tamaños, fracciones de su altura.",
       "properties": {
-        "bottomGap": {
-          "description": "Distancia al borde inferior de la pantalla.",
-          "type": "number",
-          "format": "float",
-          "maximum": 200.0,
-          "minimum": 0.0
+        "color": {
+          "$ref": "#/$defs/Rgb"
         },
-        "edge": {
-          "$ref": "#/$defs/Edge"
+        "fade": {
+          "default": 500,
+          "description": "Milisegundos que tarda en aparecer.",
+          "format": "uint32",
+          "maximum": 3000,
+          "minimum": 0,
+          "type": "integer"
         },
-        "height": {
-          "type": "number",
-          "format": "float",
-          "maximum": 160.0,
-          "minimum": 40.0
-        },
-        "radius": {
-          "description": "Radio de las esquinas. No puede superar la mitad de `height` ni de `width`.",
-          "type": "number",
-          "format": "float",
-          "maximum": 80.0,
-          "minimum": 0.0
-        },
-        "shadow": {
-          "$ref": "#/$defs/Shadow"
-        },
-        "tint": {
-          "description": "Velo de color sobre el fondo desenfocado. Con alfa alto deja de parecer cristal.",
-          "$ref": "#/$defs/Gradient"
-        },
-        "width": {
-          "type": "number",
-          "format": "float",
-          "maximum": 1600.0,
-          "minimum": 120.0
+        "layers": {
+          "description": "De atrás adelante.",
+          "items": {
+            "$ref": "#/$defs/Layer"
+          },
+          "maxItems": 16,
+          "type": "array"
         }
       },
-      "additionalProperties": false,
       "required": [
-        "width",
-        "height",
-        "radius",
-        "bottomGap",
-        "shadow",
-        "tint",
-        "edge"
+        "color"
+      ],
+      "type": "object"
+    },
+    "BarEdge": {
+      "enum": [
+        "top",
+        "bottom"
+      ],
+      "type": "string"
+    },
+    "BarItem": {
+      "additionalProperties": false,
+      "properties": {
+        "gap": {
+          "default": 24.0,
+          "description": "Hueco con el elemento anterior.",
+          "format": "float",
+          "maximum": 200,
+          "minimum": 0,
+          "type": "number"
+        },
+        "opens": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Opens"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Panel de Windows que abre al pulsarlo."
+        },
+        "style": {
+          "$ref": "#/$defs/TextStyle"
+        },
+        "text": {
+          "description": "Admite los datos entre llaves; ver `text` en las tarjetas.",
+          "maxLength": 120,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "style"
+      ],
+      "type": "object"
+    },
+    "Click": {
+      "oneOf": [
+        {
+          "enum": [
+            "none"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "bounce",
+          "description": "Rebota mientras se abre la app.",
+          "type": "string"
+        },
+        {
+          "const": "nudge",
+          "description": "Da un toque hacia el escritorio.",
+          "type": "string"
+        }
       ]
     },
+    "DockClock": {
+      "additionalProperties": false,
+      "properties": {
+        "hour": {
+          "$ref": "#/$defs/TextStyle",
+          "description": "`size` hasta 48."
+        },
+        "minute": {
+          "$ref": "#/$defs/TextStyle",
+          "description": "`size` hasta 48."
+        },
+        "rule": {
+          "$ref": "#/$defs/Rgba",
+          "description": "Línea que lo separa de las apps."
+        },
+        "symbols": {
+          "$ref": "#/$defs/TextStyle",
+          "description": "Símbolos de red y volumen; `size` hasta 24."
+        }
+      },
+      "required": [
+        "rule",
+        "symbols",
+        "hour",
+        "minute"
+      ],
+      "type": "object"
+    },
     "Edge": {
-      "description": "Línea del contorno. Más clara arriba que abajo parece luz cenital.",
-      "type": "object",
+      "additionalProperties": false,
+      "description": "Línea del contorno. Más clara arriba que abajo parece luz cenital. En una pieza\npegada a los bordes de la pantalla solo se dibuja el lado que da al escritorio.",
       "properties": {
         "bottom": {
           "$ref": "#/$defs/Rgba"
@@ -120,22 +155,243 @@
           "$ref": "#/$defs/Rgba"
         },
         "width": {
-          "type": "number",
           "format": "float",
-          "maximum": 4.0,
-          "minimum": 0.0
+          "maximum": 4,
+          "minimum": 0,
+          "type": "number"
         }
       },
-      "additionalProperties": false,
       "required": [
         "width",
         "top",
         "bottom"
+      ],
+      "type": "object"
+    },
+    "Element": {
+      "description": "Contenido de una tarjeta. Las posiciones se cuentan desde su esquina superior\nizquierda.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "align": {
+              "$ref": "#/$defs/Align",
+              "description": "Qué parte del texto queda en `x`."
+            },
+            "style": {
+              "$ref": "#/$defs/TextStyle"
+            },
+            "text": {
+              "description": "Una línea de texto. Entre llaves, datos vivos: {time} 09:05, {hour}, {minute},\n{date} «lunes, 28 de diciembre», {greeting} «Buenos días», {cpu} y {ram} de 0 a\n100, {mood} «El equipo está tranquilo», {app} título de la ventana activa.",
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": {
+              "const": "text",
+              "type": "string"
+            },
+            "x": {
+              "format": "float",
+              "maximum": 2000,
+              "minimum": 0,
+              "type": "number"
+            },
+            "y": {
+              "description": "Centro vertical del texto.",
+              "format": "float",
+              "maximum": 1400,
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "text",
+            "x",
+            "y",
+            "style"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Medidor circular.",
+          "properties": {
+            "color": {
+              "$ref": "#/$defs/Rgba"
+            },
+            "radius": {
+              "format": "float",
+              "maximum": 600,
+              "minimum": 6,
+              "type": "number"
+            },
+            "thickness": {
+              "format": "float",
+              "maximum": 80,
+              "minimum": 1,
+              "type": "number"
+            },
+            "track": {
+              "$ref": "#/$defs/Rgba",
+              "description": "Color de la parte vacía."
+            },
+            "type": {
+              "const": "ring",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/Gauge"
+            },
+            "x": {
+              "description": "Centro.",
+              "format": "float",
+              "maximum": 2000,
+              "minimum": 0,
+              "type": "number"
+            },
+            "y": {
+              "format": "float",
+              "maximum": 1400,
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "value",
+            "x",
+            "y",
+            "radius",
+            "thickness",
+            "color",
+            "track"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Medidor en línea recta, de izquierda a derecha.",
+          "properties": {
+            "color": {
+              "$ref": "#/$defs/Rgba"
+            },
+            "thickness": {
+              "format": "float",
+              "maximum": 80,
+              "minimum": 1,
+              "type": "number"
+            },
+            "track": {
+              "$ref": "#/$defs/Rgba",
+              "description": "Color de la parte vacía."
+            },
+            "trackThickness": {
+              "default": null,
+              "description": "Grosor de la parte vacía. Por defecto, `thickness`.",
+              "format": "float",
+              "maximum": 80,
+              "minimum": 1,
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "line",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/Gauge"
+            },
+            "width": {
+              "format": "float",
+              "maximum": 2000,
+              "minimum": 10,
+              "type": "number"
+            },
+            "x": {
+              "format": "float",
+              "maximum": 2000,
+              "minimum": 0,
+              "type": "number"
+            },
+            "y": {
+              "description": "Centro vertical.",
+              "format": "float",
+              "maximum": 1400,
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "value",
+            "x",
+            "y",
+            "width",
+            "thickness",
+            "color",
+            "track"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Enter": {
+      "additionalProperties": false,
+      "description": "Cómo aparece una pieza al poner el tema.",
+      "properties": {
+        "delay": {
+          "default": 0,
+          "description": "Milisegundos de espera.",
+          "format": "uint32",
+          "maximum": 3000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "distance": {
+          "default": 120.0,
+          "format": "float",
+          "maximum": 400,
+          "minimum": 0,
+          "type": "number"
+        },
+        "from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Side"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Lado desde el que se desliza. Sin él, solo se funde."
+        }
+      },
+      "type": "object"
+    },
+    "Gauge": {
+      "description": "Un dato que se puede medir.",
+      "oneOf": [
+        {
+          "enum": [
+            "cpu",
+            "ram"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "day",
+          "description": "La parte del día que ha pasado.",
+          "type": "string"
+        }
       ]
     },
     "Gradient": {
+      "additionalProperties": false,
       "description": "Degradado vertical.",
-      "type": "object",
       "properties": {
         "bottom": {
           "$ref": "#/$defs/Rgba"
@@ -144,60 +400,1016 @@
           "$ref": "#/$defs/Rgba"
         }
       },
-      "additionalProperties": false,
       "required": [
         "top",
         "bottom"
+      ],
+      "type": "object"
+    },
+    "Hover": {
+      "additionalProperties": false,
+      "description": "Con el ratón encima.",
+      "properties": {
+        "grow": {
+          "default": 0.0,
+          "description": "Cuánto crece el icono: 0 nada, 1 el doble.",
+          "format": "float",
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        },
+        "reach": {
+          "default": 74.0,
+          "description": "Hasta dónde contagia el crecimiento a sus vecinos.",
+          "format": "float",
+          "maximum": 300,
+          "minimum": 20,
+          "type": "number"
+        },
+        "shift": {
+          "default": 0.0,
+          "description": "Cuánto se asoma hacia el escritorio.",
+          "format": "float",
+          "maximum": 20,
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "Icons": {
+      "additionalProperties": false,
+      "properties": {
+        "gap": {
+          "format": "float",
+          "maximum": 60,
+          "minimum": 0,
+          "type": "number"
+        },
+        "inset": {
+          "description": "Del lado exterior del dock al icono. `inset` + `size` no pueden pasar de `thickness`.",
+          "format": "float",
+          "maximum": 100,
+          "minimum": 0,
+          "type": "number"
+        },
+        "padding": {
+          "default": 16.0,
+          "description": "Hueco entre las apps y los extremos del dock.",
+          "format": "float",
+          "maximum": 60,
+          "minimum": 0,
+          "type": "number"
+        },
+        "print": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Print"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Iconos impresos en una sola tinta, que recuperan el color con el ratón encima.\nSin esto, siempre van a color."
+        },
+        "size": {
+          "format": "float",
+          "maximum": 96,
+          "minimum": 20,
+          "type": "number"
+        }
+      },
+      "required": [
+        "size",
+        "gap",
+        "inset"
+      ],
+      "type": "object"
+    },
+    "Label": {
+      "additionalProperties": false,
+      "description": "El nombre de la app señalada.",
+      "properties": {
+        "background": {
+          "$ref": "#/$defs/Rgba"
+        },
+        "gap": {
+          "default": 10.0,
+          "description": "Distancia al dock o al icono, lo que más sobresalga.",
+          "format": "float",
+          "maximum": 60,
+          "minimum": 0,
+          "type": "number"
+        },
+        "height": {
+          "format": "float",
+          "maximum": 80,
+          "minimum": 16,
+          "type": "number"
+        },
+        "padding": {
+          "format": "float",
+          "maximum": 40,
+          "minimum": 0,
+          "type": "number"
+        },
+        "radius": {
+          "default": 0.0,
+          "format": "float",
+          "maximum": 40,
+          "minimum": 0,
+          "type": "number"
+        },
+        "remove": {
+          "$ref": "#/$defs/Rgba",
+          "description": "Color de «Quitar», al arrastrar una app fuera del dock."
+        },
+        "slide": {
+          "default": 4.0,
+          "description": "Cuánto se desliza al aparecer.",
+          "format": "float",
+          "maximum": 60,
+          "minimum": 0,
+          "type": "number"
+        },
+        "stripe": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rgba"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Color de una franja a la izquierda."
+        },
+        "style": {
+          "$ref": "#/$defs/TextStyle"
+        }
+      },
+      "required": [
+        "style",
+        "background",
+        "remove",
+        "height",
+        "padding"
+      ],
+      "type": "object"
+    },
+    "Layer": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Mancha de luz difusa a la deriva.",
+          "properties": {
+            "color": {
+              "$ref": "#/$defs/Rgba"
+            },
+            "path": {
+              "description": "Puntos [x, y] por los que pasa el centro, en bucle. Con uno solo, no se mueve.",
+              "items": {
+                "items": {
+                  "format": "float",
+                  "maximum": 3,
+                  "minimum": -2,
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "maxItems": 8,
+              "minItems": 1,
+              "type": "array"
+            },
+            "seconds": {
+              "default": 30,
+              "description": "Lo que tarda en dar la vuelta.",
+              "format": "uint32",
+              "maximum": 600,
+              "minimum": 5,
+              "type": "integer"
+            },
+            "size": {
+              "description": "Diámetro.",
+              "format": "float",
+              "maximum": 4,
+              "minimum": 0.05,
+              "type": "number"
+            },
+            "type": {
+              "const": "glow",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "color",
+            "size",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Forma de color plano, como cortada con tijera.",
+          "properties": {
+            "color": {
+              "$ref": "#/$defs/Rgba"
+            },
+            "enter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Enter"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "outline": {
+              "description": "Silueta: cuánto se aleja del centro en cada dirección, girando. 1 es `radius`.\nTodo 1 da un círculo; alternar 1.1 y 0.6, una estrella.",
+              "items": {
+                "format": "float",
+                "maximum": 2,
+                "minimum": 0.1,
+                "type": "number"
+              },
+              "maxItems": 48,
+              "minItems": 3,
+              "type": "array"
+            },
+            "radius": {
+              "format": "float",
+              "maximum": 1.5,
+              "minimum": 0.01,
+              "type": "number"
+            },
+            "seconds": {
+              "default": 30,
+              "description": "Lo que tarda en ir y volver.",
+              "format": "uint32",
+              "maximum": 600,
+              "minimum": 5,
+              "type": "integer"
+            },
+            "swing": {
+              "default": 0.0,
+              "description": "Grados que se balancea.",
+              "format": "float",
+              "maximum": 180,
+              "minimum": -180,
+              "type": "number"
+            },
+            "type": {
+              "const": "cutout",
+              "type": "string"
+            },
+            "x": {
+              "description": "Centro.",
+              "format": "float",
+              "maximum": 2,
+              "minimum": -1,
+              "type": "number"
+            },
+            "y": {
+              "format": "float",
+              "maximum": 2,
+              "minimum": -1,
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "color",
+            "x",
+            "y",
+            "radius",
+            "outline"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Trazo suave que pasa por varios puntos.",
+          "properties": {
+            "color": {
+              "$ref": "#/$defs/Rgba"
+            },
+            "enter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Enter"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "points": {
+              "description": "Puntos [x, y].",
+              "items": {
+                "items": {
+                  "format": "float",
+                  "maximum": 2,
+                  "minimum": -1,
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "maxItems": 48,
+              "minItems": 2,
+              "type": "array"
+            },
+            "type": {
+              "const": "stroke",
+              "type": "string"
+            },
+            "width": {
+              "description": "Grosor, en píxeles lógicos.",
+              "format": "float",
+              "maximum": 80,
+              "minimum": 0.5,
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "color",
+            "width",
+            "points"
+          ],
+          "type": "object"
+        }
       ]
     },
+    "Length": {
+      "oneOf": [
+        {
+          "const": "fit",
+          "description": "Lo justo para las apps, centrado.",
+          "type": "string"
+        },
+        {
+          "const": "full",
+          "description": "Todo el borde de la pantalla.",
+          "type": "string"
+        }
+      ]
+    },
+    "Marker": {
+      "additionalProperties": false,
+      "description": "Marca junto al icono. Su largo dice cómo está la app; si coinciden varios casos,\nmanda el mayor.",
+      "properties": {
+        "color": {
+          "$ref": "#/$defs/Rgba"
+        },
+        "front": {
+          "description": "Largo si es la app activa.",
+          "format": "float",
+          "maximum": 80,
+          "minimum": 0,
+          "type": "number"
+        },
+        "hover": {
+          "default": 0.0,
+          "description": "Largo con el ratón encima, aunque esté cerrada.",
+          "format": "float",
+          "maximum": 80,
+          "minimum": 0,
+          "type": "number"
+        },
+        "inset": {
+          "default": 0.0,
+          "description": "Del lado exterior del dock a la marca.",
+          "format": "float",
+          "maximum": 100,
+          "minimum": 0,
+          "type": "number"
+        },
+        "open": {
+          "description": "Largo si está abierta.",
+          "format": "float",
+          "maximum": 80,
+          "minimum": 0,
+          "type": "number"
+        },
+        "round": {
+          "default": false,
+          "description": "Extremos redondos. Con largos iguales a `thickness` es un punto.",
+          "type": "boolean"
+        },
+        "thickness": {
+          "format": "float",
+          "maximum": 12,
+          "minimum": 1,
+          "type": "number"
+        }
+      },
+      "required": [
+        "color",
+        "thickness",
+        "open",
+        "front"
+      ],
+      "type": "object"
+    },
+    "Material": {
+      "additionalProperties": false,
+      "description": "De qué está hecha una superficie. Con `blur` es cristal; sin él, papel o plástico.",
+      "properties": {
+        "blur": {
+          "default": false,
+          "description": "Desenfoca lo que hay detrás. Necesita `windows.transparency`.",
+          "type": "boolean"
+        },
+        "edge": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Edge"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fill": {
+          "$ref": "#/$defs/Gradient",
+          "description": "Color de la superficie. Sobre cristal, un velo: con alfa alto deja de parecerlo."
+        },
+        "shadow": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Shadow"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "fill"
+      ],
+      "type": "object"
+    },
     "Mode": {
-      "type": "string",
       "enum": [
         "light",
         "dark"
+      ],
+      "type": "string"
+    },
+    "Opens": {
+      "oneOf": [
+        {
+          "const": "start",
+          "description": "El menú Inicio.",
+          "type": "string"
+        },
+        {
+          "const": "controls",
+          "description": "Red, volumen y brillo.",
+          "type": "string"
+        },
+        {
+          "const": "notifications",
+          "description": "Notificaciones y calendario.",
+          "type": "string"
+        }
       ]
+    },
+    "Piece": {
+      "description": "Lo que hay encima del fondo.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Las apps del usuario. Obligatorio, y solo uno: sustituye a la barra de Windows.\nQué apps lleva no se dice aquí: las elige el usuario.",
+          "properties": {
+            "click": {
+              "$ref": "#/$defs/Click",
+              "description": "Qué hace el icono al pulsarlo."
+            },
+            "clock": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DockClock"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Hora y accesos a red y notificaciones, al final. Solo con `length` «full»."
+            },
+            "edge": {
+              "$ref": "#/$defs/Side"
+            },
+            "enter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Enter"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "hover": {
+              "$ref": "#/$defs/Hover"
+            },
+            "icons": {
+              "$ref": "#/$defs/Icons"
+            },
+            "label": {
+              "$ref": "#/$defs/Label"
+            },
+            "length": {
+              "$ref": "#/$defs/Length"
+            },
+            "margin": {
+              "default": 0.0,
+              "description": "Distancia al borde de la pantalla. Con 0 queda pegado.",
+              "format": "float",
+              "maximum": 60,
+              "minimum": 0,
+              "type": "number"
+            },
+            "marker": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Marker"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Marca de las apps abiertas. Sin ella no se distinguen."
+            },
+            "separator": {
+              "$ref": "#/$defs/Separator"
+            },
+            "speed": {
+              "default": 20.0,
+              "description": "Rapidez del movimiento: 15 es suave y 30, seco.",
+              "format": "float",
+              "maximum": 60,
+              "minimum": 5,
+              "type": "number"
+            },
+            "start": {
+              "$ref": "#/$defs/Start"
+            },
+            "surface": {
+              "$ref": "#/$defs/Surface"
+            },
+            "thickness": {
+              "format": "float",
+              "maximum": 160,
+              "minimum": 40,
+              "type": "number"
+            },
+            "type": {
+              "const": "dock",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "edge",
+            "length",
+            "thickness",
+            "surface",
+            "icons",
+            "start",
+            "separator",
+            "label"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Barra de textos a lo ancho de la pantalla. Las ventanas maximizadas la respetan.",
+          "properties": {
+            "center": {
+              "items": {
+                "$ref": "#/$defs/BarItem"
+              },
+              "maxItems": 8,
+              "type": "array"
+            },
+            "edge": {
+              "$ref": "#/$defs/BarEdge"
+            },
+            "enter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Enter"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "height": {
+              "format": "float",
+              "maximum": 100,
+              "minimum": 24,
+              "type": "number"
+            },
+            "left": {
+              "items": {
+                "$ref": "#/$defs/BarItem"
+              },
+              "maxItems": 8,
+              "type": "array"
+            },
+            "margin": {
+              "default": 0.0,
+              "description": "Distancia al borde de la pantalla.",
+              "format": "float",
+              "maximum": 60,
+              "minimum": 0,
+              "type": "number"
+            },
+            "padding": {
+              "default": 20.0,
+              "format": "float",
+              "maximum": 60,
+              "minimum": 0,
+              "type": "number"
+            },
+            "right": {
+              "items": {
+                "$ref": "#/$defs/BarItem"
+              },
+              "maxItems": 8,
+              "type": "array"
+            },
+            "sideMargin": {
+              "default": 0.0,
+              "description": "Distancia a los lados.",
+              "format": "float",
+              "maximum": 800,
+              "minimum": 0,
+              "type": "number"
+            },
+            "surface": {
+              "$ref": "#/$defs/Surface"
+            },
+            "type": {
+              "const": "bar",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "edge",
+            "height",
+            "surface"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Tarjeta sobre el escritorio, detrás de las ventanas: un reloj, unos medidores o una\nfrase suelta. Sin `surface` no se ve la tarjeta, solo su contenido.",
+          "properties": {
+            "anchor": {
+              "$ref": "#/$defs/Anchor"
+            },
+            "content": {
+              "items": {
+                "$ref": "#/$defs/Element"
+              },
+              "maxItems": 24,
+              "minItems": 1,
+              "type": "array"
+            },
+            "enter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Enter"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "every": {
+              "default": 1,
+              "description": "Segundos entre cambios. Las frases cansan si cambian cada segundo.",
+              "format": "uint32",
+              "maximum": 60,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "height": {
+              "format": "float",
+              "maximum": 1400,
+              "minimum": 20,
+              "type": "number"
+            },
+            "movable": {
+              "default": false,
+              "description": "Si se puede arrastrar con el ratón.",
+              "type": "boolean"
+            },
+            "surface": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Surface"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "card",
+              "type": "string"
+            },
+            "width": {
+              "format": "float",
+              "maximum": 2000,
+              "minimum": 40,
+              "type": "number"
+            },
+            "x": {
+              "description": "Desplazamiento desde `anchor`. En los lados, hacia dentro de la pantalla; en el\ncentro, hacia la derecha.",
+              "format": "float",
+              "maximum": 4000,
+              "minimum": -4000,
+              "type": "number"
+            },
+            "y": {
+              "description": "Igual que `x`: arriba y abajo, hacia dentro; en el centro, hacia abajo.",
+              "format": "float",
+              "maximum": 4000,
+              "minimum": -4000,
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "anchor",
+            "x",
+            "y",
+            "width",
+            "height",
+            "content"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Print": {
+      "additionalProperties": false,
+      "properties": {
+        "ink": {
+          "$ref": "#/$defs/Rgb",
+          "description": "Color de las zonas oscuras del icono."
+        },
+        "paper": {
+          "$ref": "#/$defs/Rgb",
+          "description": "Color de las zonas claras."
+        }
+      },
+      "required": [
+        "ink",
+        "paper"
+      ],
+      "type": "object"
     },
     "Rgb": {
       "description": "Color opaco #RRGGBB.",
-      "type": "string",
-      "pattern": "^#[0-9A-Fa-f]{6}$"
+      "pattern": "^#[0-9A-Fa-f]{6}$",
+      "type": "string"
     },
     "Rgba": {
       "description": "Color #RRGGBBAA. AA es la opacidad: 00 transparente, FF opaco.",
-      "type": "string",
-      "pattern": "^#[0-9A-Fa-f]{8}$"
+      "pattern": "^#[0-9A-Fa-f]{8}$",
+      "type": "string"
+    },
+    "Separator": {
+      "additionalProperties": false,
+      "description": "Entre las apps del usuario y las demás que estén abiertas.",
+      "properties": {
+        "color": {
+          "$ref": "#/$defs/Rgba"
+        },
+        "length": {
+          "format": "float",
+          "maximum": 160,
+          "minimum": 0,
+          "type": "number"
+        },
+        "space": {
+          "description": "Espacio que añade entre los dos grupos.",
+          "format": "float",
+          "maximum": 60,
+          "minimum": 0,
+          "type": "number"
+        },
+        "thickness": {
+          "format": "float",
+          "maximum": 6,
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "color",
+        "thickness",
+        "length",
+        "space"
+      ],
+      "type": "object"
     },
     "Shadow": {
-      "type": "object",
+      "additionalProperties": false,
       "properties": {
         "blur": {
           "description": "Difuminado.",
-          "type": "number",
           "format": "float",
-          "maximum": 64.0,
-          "minimum": 0.0
+          "maximum": 64,
+          "minimum": 0,
+          "type": "number"
         },
         "color": {
           "$ref": "#/$defs/Rgba"
         },
         "offsetY": {
           "description": "Desplazamiento hacia abajo.",
-          "type": "number",
           "format": "float",
-          "maximum": 32.0,
-          "minimum": 0.0
+          "maximum": 32,
+          "minimum": 0,
+          "type": "number"
         }
       },
-      "additionalProperties": false,
       "required": [
         "blur",
         "offsetY",
         "color"
+      ],
+      "type": "object"
+    },
+    "Side": {
+      "description": "Un borde de la pantalla.",
+      "enum": [
+        "left",
+        "right",
+        "top",
+        "bottom"
+      ],
+      "type": "string"
+    },
+    "Start": {
+      "description": "El botón de Inicio.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Un icono más, el primero: cuatro ventanitas sobre una placa.",
+          "properties": {
+            "panes": {
+              "items": {
+                "$ref": "#/$defs/Rgba"
+              },
+              "maxItems": 4,
+              "minItems": 4,
+              "type": "array"
+            },
+            "plate": {
+              "$ref": "#/$defs/Rgba"
+            },
+            "type": {
+              "const": "icon",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "plate",
+            "panes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Una letra o símbolo al principio del dock. Solo con `length` «full».",
+          "properties": {
+            "dot": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rgba"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Color del punto que sigue al texto."
+            },
+            "style": {
+              "$ref": "#/$defs/TextStyle"
+            },
+            "text": {
+              "maxLength": 3,
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": {
+              "const": "mark",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text",
+            "style"
+          ],
+          "type": "object"
+        }
       ]
     },
+    "Surface": {
+      "additionalProperties": false,
+      "description": "La superficie de una pieza.",
+      "properties": {
+        "material": {
+          "description": "Nombre de uno de los `materials` del tema.",
+          "maxLength": 40,
+          "minLength": 1,
+          "type": "string"
+        },
+        "radius": {
+          "default": 0.0,
+          "description": "Radio de las esquinas. Como mucho, la mitad del lado corto.",
+          "format": "float",
+          "maximum": 80,
+          "minimum": 0,
+          "type": "number"
+        },
+        "shade": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rgba"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Capa extra entre el fondo y el color, para que el texto se lea mejor."
+        }
+      },
+      "required": [
+        "material"
+      ],
+      "type": "object"
+    },
+    "TextStyle": {
+      "additionalProperties": false,
+      "description": "Aspecto de un texto.",
+      "properties": {
+        "color": {
+          "$ref": "#/$defs/Rgba"
+        },
+        "font": {
+          "default": null,
+          "description": "Tipografía instalada en Windows. Por defecto, la `font` del tema. Con\n«Segoe Fluent Icons» el texto son símbolos: \\uE701 es la red y \\uE767, el volumen.",
+          "maxLength": 60,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "italic": {
+          "default": false,
+          "type": "boolean"
+        },
+        "size": {
+          "format": "float",
+          "maximum": 300,
+          "minimum": 8,
+          "type": "number"
+        },
+        "weight": {
+          "default": 400,
+          "format": "int32",
+          "maximum": 900,
+          "minimum": 100,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "size",
+        "color"
+      ],
+      "type": "object"
+    },
     "TitleBar": {
+      "additionalProperties": false,
       "description": "Barra de título y borde de las ventanas. Las apps que dibujan su propia barra\n(navegadores, editores) solo muestran el borde.",
-      "type": "object",
       "properties": {
         "background": {
           "$ref": "#/$defs/Rgb"
@@ -206,24 +1418,24 @@
           "$ref": "#/$defs/Rgb"
         },
         "text": {
-          "description": "Debe leerse bien sobre `background`: contraste mínimo 4.5.",
-          "$ref": "#/$defs/Rgb"
+          "$ref": "#/$defs/Rgb",
+          "description": "Debe leerse bien sobre `background`: contraste mínimo 4.5."
         }
       },
-      "additionalProperties": false,
       "required": [
         "background",
         "text",
         "border"
-      ]
+      ],
+      "type": "object"
     },
     "WindowsColors": {
+      "additionalProperties": false,
       "description": "Aspecto general de Windows y de las ventanas de otras apps.",
-      "type": "object",
       "properties": {
         "accent": {
-          "description": "Color de botones y selecciones. En modo claro lleva texto blanco encima, así\nque no puede ser muy claro; en modo oscuro lleva texto negro.",
-          "$ref": "#/$defs/Rgb"
+          "$ref": "#/$defs/Rgb",
+          "description": "Color de botones y selecciones. En modo claro lleva texto blanco encima, así\nque no puede ser muy claro; en modo oscuro lleva texto negro."
         },
         "mode": {
           "$ref": "#/$defs/Mode"
@@ -236,13 +1448,102 @@
           "type": "boolean"
         }
       },
-      "additionalProperties": false,
       "required": [
         "mode",
         "transparency",
         "accent",
         "titleBar"
-      ]
+      ],
+      "type": "object"
     }
-  }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Tema de Slopuify. Todas las medidas son píxeles lógicos, como los `px` de CSS, salvo\nlas del fondo.",
+  "properties": {
+    "$schema": {
+      "default": null,
+      "description": "Ruta al esquema, para que el editor autocomplete. Slopuify la ignora.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "background": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Background"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Sin esta parte se ve el `wallpaper`."
+    },
+    "font": {
+      "default": "Segoe UI Variable Display",
+      "description": "Tipografía de los textos que no digan otra. Debe estar instalada en Windows.",
+      "maxLength": 60,
+      "minLength": 1,
+      "type": "string"
+    },
+    "materials": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Material"
+      },
+      "description": "Los materiales del tema, con el nombre que quieras: «cristal», «papel»…",
+      "type": "object"
+    },
+    "name": {
+      "description": "Nombre visible del tema.",
+      "maxLength": 40,
+      "minLength": 1,
+      "type": "string"
+    },
+    "pieces": {
+      "description": "Lo que hay en el escritorio. Tiene que haber un dock, y solo uno.",
+      "items": {
+        "$ref": "#/$defs/Piece"
+      },
+      "maxItems": 12,
+      "minItems": 1,
+      "type": "array"
+    },
+    "version": {
+      "description": "Versión del formato. Por ahora siempre 2.",
+      "format": "uint32",
+      "maximum": 2,
+      "minimum": 2,
+      "type": "integer"
+    },
+    "wallpaper": {
+      "default": null,
+      "description": "Imagen de fondo, dentro de la carpeta del tema. Opcional.",
+      "maxLength": 200,
+      "minLength": 1,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "windows": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/WindowsColors"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Colores del propio Windows. Opcional: sin esta parte, no se tocan."
+    }
+  },
+  "required": [
+    "version",
+    "name",
+    "materials",
+    "pieces"
+  ],
+  "title": "Theme",
+  "type": "object"
 }
