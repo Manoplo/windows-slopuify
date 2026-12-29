@@ -110,7 +110,12 @@ pub enum Event {
     Open,
     Second,
     Foreground,
-    Themed,
+    /// Windows ya tiene los colores del encargo con ese número.
+    Themed(usize),
+    /// Han cambiado los ajustes del tema puesto.
+    Settings,
+    /// Enseñar las opciones de apagado.
+    Power,
     Quit,
 }
 
@@ -191,14 +196,39 @@ thread_local! {
 
 /// Cierra todo lo que se ve de la escena actual.
 pub fn destroy_windows() {
-    for (hwnd, reserved) in WINDOWS.take() {
+    destroy(retire_windows(None));
+}
+
+/// Aparta las ventanas de la escena sin cerrarlas: se siguen viendo mientras se monta la
+/// que las sustituye, pero ya no reservan hueco. `keep` se queda en la lista.
+pub fn retire_windows(keep: Option<HWND>) -> Vec<HWND> {
+    let (kept, old): (Vec<_>, Vec<_>) = WINDOWS.take().into_iter().partition(|w| Some(w.0) == keep);
+    WINDOWS.set(kept);
+    for (hwnd, reserved) in &old {
+        if *reserved {
+            // SAFETY: ventana de este hilo, todavía viva.
+            unsafe { SHAppBarMessage(ABM_REMOVE, &mut appbar(*hwnd)) };
+        }
+    }
+    old.into_iter().map(|w| w.0).collect()
+}
+
+pub fn destroy(windows: Vec<HWND>) {
+    for hwnd in windows {
+        drop::forget(hwnd);
         // SAFETY: ventanas creadas en este hilo y retiradas ya de la lista.
-        unsafe {
-            if reserved {
-                SHAppBarMessage(ABM_REMOVE, &mut appbar(hwnd));
-            }
-            drop::forget(hwnd);
-            let _ = DestroyWindow(hwnd);
+        let _ = unsafe { DestroyWindow(hwnd) };
+    }
+}
+
+/// Atiende los mensajes pendientes sin esperar a que lleguen más.
+pub fn pump() {
+    // SAFETY: bucle de mensajes estándar.
+    unsafe {
+        let mut msg = MSG::default();
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
         }
     }
 }
@@ -398,7 +428,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 SetTimer(Some(hwnd), DISPLAY_TIMER, 700, None);
             }
             _ if msg == *SHELL_BACK && role == Role::Control as isize => push(Event::ShellBack),
-            WM_THEMED => push(Event::Themed),
+            WM_THEMED => push(Event::Themed(wp.0)),
+            session::WM_SETTINGS => push(Event::Settings),
             _ => return DefWindowProcW(hwnd, msg, wp, lp),
         }
     }
@@ -732,6 +763,26 @@ impl Pen<'_> {
             sink.EndFigure(D2D1_FIGURE_END_CLOSED);
             sink.Close()?;
             path.cast()
+        }
+    }
+
+    /// Un rectángulo con los extremos redondos.
+    pub fn pill(&self, at: Vector2, size: Vector2) -> Result<ID2D1Geometry> {
+        let radius = size.x.min(size.y) / 2.0;
+        let area = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: at.x,
+                top: at.y,
+                right: at.x + size.x,
+                bottom: at.y + size.y,
+            },
+            radiusX: radius,
+            radiusY: radius,
+        };
+        // SAFETY: el rectángulo vive durante la llamada.
+        unsafe {
+            let factory = self.d2d.GetFactory()?;
+            factory.CreateRoundedRectangleGeometry(&area)?.cast()
         }
     }
 

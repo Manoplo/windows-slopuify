@@ -11,11 +11,11 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, HWND, LPARAM, WAIT_TIMEOUT, WPARAM},
+        Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WAIT_TIMEOUT, WPARAM},
         System::{DataExchange::COPYDATASTRUCT, Threading::*},
         UI::WindowsAndMessaging::{
-            FindWindowW, GetWindowThreadProcessId, PostMessageW, SMTO_ABORTIFHUNG,
-            SendMessageTimeoutW, WM_APP, WM_CLOSE, WM_COPYDATA,
+            FindWindowW, GetPropW, GetWindowThreadProcessId, PostMessageW, RemovePropW,
+            SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetPropW, WM_APP, WM_CLOSE, WM_COPYDATA,
         },
     },
     core::{PCWSTR, w},
@@ -35,6 +35,13 @@ pub const OPEN_THEME: usize = 0x510B;
 const CURRENT: &str = "current-theme.txt";
 /// La lista de apps del dock ha cambiado.
 pub const WM_RELOAD: u32 = WM_APP + 4;
+/// Los ajustes del tema puesto han cambiado.
+pub const WM_SETTINGS: u32 = WM_APP + 5;
+/// Marca en la ventana de la escena mientras pone un tema. Si la escena muere, se va con
+/// ella: nadie se queda esperando.
+const BUSY: PCWSTR = w!("SlopuifyBusy");
+/// Lo que se espera a que la escena salga por las buenas.
+const GOODBYE: Duration = Duration::from_secs(8);
 
 /// Arranca otra copia de este programa que espera a que muera la actual.
 pub fn spawn_guardian() -> io::Result<()> {
@@ -84,6 +91,17 @@ fn wait(pid: u32, millis: u32) -> bool {
     }
 }
 
+fn kill(pid: u32) -> bool {
+    // SAFETY: es nuestra propia escena; el handle se cierra siempre.
+    unsafe {
+        if let Ok(process) = OpenProcess(PROCESS_TERMINATE, false, pid) {
+            let _ = TerminateProcess(process, 1);
+            let _ = CloseHandle(process);
+        }
+    }
+    wait(pid, 2000)
+}
+
 fn app() -> Option<HWND> {
     // SAFETY: textos estáticos.
     unsafe { FindWindowW(CLASS, TITLE) }.ok()
@@ -128,6 +146,33 @@ pub fn open_theme(file: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// La escena avisa de que está poniendo un tema, hasta que Windows tiene sus colores.
+pub fn set_busy(window: HWND, busy: bool) {
+    // SAFETY: la marca solo tiene que ser distinta de cero; nadie la usa como puntero.
+    unsafe {
+        let _ = match busy {
+            true => SetPropW(window, BUSY, Some(HANDLE(window.0))),
+            false => RemovePropW(window, BUSY).map(|_| ()),
+        };
+    }
+}
+
+/// Si la escena está todavía poniendo un tema.
+pub fn is_busy() -> bool {
+    // SAFETY: consulta de solo lectura.
+    app().is_some_and(|w| !unsafe { GetPropW(w, BUSY) }.is_invalid())
+}
+
+/// Avisa a la escena, si es ese el tema que enseña, de que relea sus ajustes.
+pub fn settings_changed(theme: &Path) {
+    if current_theme().as_deref() == Some(theme)
+        && let Some(window) = app()
+    {
+        // SAFETY: un hwnd caducado solo hace fallar la llamada.
+        let _ = unsafe { PostMessageW(Some(window), WM_SETTINGS, WPARAM(0), LPARAM(0)) };
+    }
+}
+
 /// La escena apunta aquí lo que enseña; `None` mientras no enseña nada.
 pub fn set_current_theme(file: Option<&Path>) {
     let Ok(note) = data_file(CURRENT) else { return };
@@ -157,7 +202,11 @@ pub fn restore_windows() -> Result<String, String> {
     // Siempre: aunque no conste nada, que la barra quede a la vista.
     taskbar::restore()?;
     if snapshot::is_active() || !(closed || pending) {
-        return snapshot::restore();
+        match snapshot::restore() {
+            // El guardián puede haberse adelantado si la escena ha muerto de golpe.
+            Err(_) if closed && !snapshot::is_active() => {}
+            result => return result,
+        }
     }
     Ok("restaurado: Windows está como antes del tema".into())
 }
@@ -167,7 +216,8 @@ pub fn open_panel() -> io::Result<()> {
     Command::new(std::env::current_exe()?).spawn().map(|_| ())
 }
 
-/// Cierra la app, que restaura Windows al salir. `true` si estaba abierta y ha salido.
+/// Cierra la app, que restaura Windows al salir. Si no responde, la termina: su guardián
+/// hace lo que ella no ha podido. `true` si estaba abierta y ha salido.
 pub fn close_app() -> bool {
     let Some(window) = app() else { return false };
     let mut pid = 0;
@@ -176,5 +226,5 @@ pub fn close_app() -> bool {
         GetWindowThreadProcessId(window, Some(&mut pid));
         let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
     }
-    wait(pid, Duration::from_secs(8).as_millis() as u32)
+    wait(pid, GOODBYE.as_millis() as u32) || kill(pid)
 }

@@ -3,6 +3,7 @@
 pub mod colors;
 pub mod pins;
 pub mod session;
+pub mod settings;
 pub mod snapshot;
 pub mod system;
 pub mod taskbar;

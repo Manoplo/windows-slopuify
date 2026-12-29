@@ -3,6 +3,7 @@
 //! La escena vive en otro proceso, así que cerrar el panel no quita el tema.
 
 mod grid;
+mod options;
 mod preview;
 
 use std::{
@@ -13,7 +14,9 @@ use std::{
 };
 
 use slopuify::{
-    pins, session, snapshot,
+    pins, session,
+    settings::{self, Settings},
+    snapshot,
     theme::{Align, Rgb, Rgba, TextStyle, Theme},
 };
 use windows::{
@@ -45,6 +48,7 @@ use windows_numerics::Vector2;
 
 use crate::escena::{apps::App, complain, facts::Facts, themes, ui::*};
 use grid::{HEADER, MARGIN, Pane};
+use options::{Act, Subject, Zone};
 use preview::{Frame, Props};
 
 const LOGO: &str = include_str!("../../assets/logo.svg");
@@ -100,10 +104,40 @@ const WM_RESTORED: u32 = WM_APP + 1;
 
 /// Lo que ofrece una hoja.
 enum Offer {
-    Theme(PathBuf, Box<Theme>, Option<IWICBitmap>),
+    Theme(Box<Ready>),
     /// Un tema que no se puede poner, y por qué.
     Broken(String, String),
     Windows(Option<IWICBitmap>),
+}
+
+/// Un tema que se puede poner.
+struct Ready {
+    file: PathBuf,
+    /// Tal como está en su archivo.
+    base: Theme,
+    settings: Settings,
+    /// Con los ajustes puestos: lo que se verá.
+    theme: Theme,
+    photo: Option<IWICBitmap>,
+}
+
+impl Ready {
+    fn tune(&mut self) {
+        self.theme = self.base.clone();
+        self.settings.apply(&mut self.theme);
+    }
+}
+
+/// La vista de ajustes.
+struct Options {
+    /// La hoja del tema que se ajusta.
+    tile: usize,
+    page: Canvas,
+    picture: Canvas,
+    zones: Vec<Zone>,
+    over: Option<Act>,
+    pressed: Option<Act>,
+    focus: Option<Act>,
 }
 
 struct Tile {
@@ -117,7 +151,8 @@ struct Tile {
 
 enum Busy {
     No,
-    Opening(PathBuf, Instant),
+    /// Con el aviso de si la escena no ha podido recibirlo.
+    Opening(PathBuf, Instant, Receiver<String>),
     Restoring(Receiver<std::result::Result<String, String>>),
 }
 
@@ -140,10 +175,16 @@ struct Panel {
     current: Option<PathBuf>,
     themed: bool,
     busy: Busy,
+    /// Desde cuándo está la escena poniendo un tema, lo haya pedido quien lo haya pedido.
+    loading: Option<Instant>,
+    /// Si las hojas se pintaron apagadas la última vez.
+    dimmed: bool,
+    options: Option<Options>,
     problem: Option<String>,
+    /// La hoja señalada. La siguiente a la última es el botón de ajustes.
     over: Option<usize>,
     pressed: Option<usize>,
-    /// La hoja elegida con el teclado.
+    /// La elegida con el teclado.
     focus: Option<usize>,
 }
 
@@ -181,7 +222,7 @@ fn run() -> Result<()> {
             SW_SHOW
         };
         let _ = ShowWindow(hwnd, how);
-        SetTimer(Some(hwnd), WATCH, 400, None);
+        SetTimer(Some(hwnd), WATCH, 200, None);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&msg);
@@ -385,6 +426,9 @@ impl Panel {
             current: session::current_theme(),
             themed: session::is_themed(),
             busy: Busy::No,
+            loading: None,
+            dimmed: false,
+            options: None,
             problem: None,
             over: None,
             pressed: None,
@@ -401,14 +445,22 @@ impl Panel {
             .seen
             .iter()
             .map(|(file, _)| match Theme::load(file) {
-                Ok(theme) => {
-                    let photo = theme
+                Ok(base) => {
+                    let photo = base
                         .background
                         .is_none()
-                        .then(|| theme.wallpaper_path(file.parent()?).ok()?)
+                        .then(|| base.wallpaper_path(file.parent()?).ok()?)
                         .flatten()
                         .and_then(|f| preview::photo(&f).ok());
-                    Offer::Theme(file.clone(), Box::new(theme), photo)
+                    let mut ready = Ready {
+                        file: file.clone(),
+                        theme: base.clone(),
+                        base,
+                        settings: settings::load(file),
+                        photo,
+                    };
+                    ready.tune();
+                    Offer::Theme(Box::new(ready))
                 }
                 Err(e) => Offer::Broken(themes::folder(file), e.to_string()),
             })
@@ -484,7 +536,145 @@ impl Panel {
         }
         self.scroll_to(self.scroll)?;
         self.paint_pictures()?;
-        self.paint_state()
+        self.paint_state()?;
+        match &self.options {
+            Some(o) => self.open_options(o.tile),
+            None => Ok(()),
+        }
+    }
+
+    fn ready(&self, i: usize) -> Option<&Ready> {
+        match &self.tiles.get(i)?.offer {
+            Offer::Theme(ready) => Some(ready),
+            _ => None,
+        }
+    }
+
+    /// Los ajustes del tema puesto o, sin ninguno, del primero.
+    fn toggle_options(&mut self) -> Result<()> {
+        if self.options.is_some() {
+            self.options = None;
+            // Las miniaturas, con lo que se haya cambiado.
+            return self.arrange();
+        }
+        let themes = || (0..self.tiles.len()).filter(|i| self.ready(*i).is_some());
+        let current = themes().find(|i| self.is_current(&self.tiles[*i].offer));
+        match current.or(themes().next()) {
+            Some(i) => self.open_options(i),
+            None => Ok(()),
+        }
+    }
+
+    /// Monta la vista encima de todo, al tamaño de la ventana.
+    fn open_options(&mut self, tile: usize) -> Result<()> {
+        let (at, size) = options::picture(self.ui.scale, self.size);
+        let page = self.ui.canvas(self.size.x, self.size.y)?;
+        let picture = self.ui.canvas(size.x, size.y)?;
+        picture.visual.SetOffset(v3(at.x, at.y))?;
+        let children = self.root.Children()?;
+        if let Some(old) = &self.options {
+            for canvas in [&old.page, &old.picture] {
+                // Si ya no está en el árbol, no hay nada que quitar.
+                let _ = children.Remove(&canvas.visual);
+            }
+        }
+        children.InsertAtTop(&page.visual)?;
+        children.InsertAtTop(&picture.visual)?;
+        let focus = self.options.as_ref().and_then(|o| o.focus);
+        self.options = Some(Options {
+            tile,
+            page,
+            picture,
+            zones: Vec::new(),
+            over: None,
+            pressed: None,
+            focus,
+        });
+        self.paint_setup()?;
+        self.paint_options()
+    }
+
+    /// La miniatura de la vista de ajustes.
+    fn paint_setup(&self) -> Result<()> {
+        let Some(o) = &self.options else {
+            return Ok(());
+        };
+        let Some(r) = self.ready(o.tile) else {
+            return Ok(());
+        };
+        let (_, size) = options::picture(self.ui.scale, self.size);
+        self.ui.draw(&o.picture, |pen| {
+            options::paint_picture(pen, size, |frame| {
+                preview::theme(pen, frame, &r.theme, r.photo.as_ref(), &self.props)
+            })
+        })
+    }
+
+    fn paint_options(&mut self) -> Result<()> {
+        let Some(o) = &self.options else {
+            return Ok(());
+        };
+        let Some(r) = self.ready(o.tile) else {
+            return Ok(());
+        };
+        let themes = (0..self.tiles.len()).filter(|i| self.ready(*i).is_some());
+        let subject = Subject {
+            name: &r.theme.name,
+            base: &r.base,
+            theme: &r.theme,
+            settings: &r.settings,
+            current: self.current.as_ref() == Some(&r.file),
+            several: themes.count() > 1,
+            problem: self.problem.as_deref(),
+        };
+        let mut zones = Vec::new();
+        self.ui.draw(&o.page, |pen| {
+            zones = options::paint(pen, self.size, &subject, o.over, o.focus)?;
+            Ok(())
+        })?;
+        if let Some(o) = &mut self.options {
+            o.zones = zones;
+        }
+        Ok(())
+    }
+
+    fn act(&mut self, act: Act) -> Result<()> {
+        let Some(tile) = self.options.as_ref().map(|o| o.tile) else {
+            return Ok(());
+        };
+        match act {
+            Act::Back => return self.toggle_options(),
+            Act::Step(forward) => {
+                let n = self.tiles.len();
+                let step = if forward { 1 } else { n - 1 };
+                let next = (1..=n)
+                    .map(|k| (tile + k * step) % n)
+                    .find(|i| self.ready(*i).is_some());
+                if let (Some(o), Some(next)) = (&mut self.options, next) {
+                    o.tile = next;
+                }
+            }
+            _ => {
+                let Offer::Theme(r) = &mut self.tiles[tile].offer else {
+                    return Ok(());
+                };
+                let before = r.settings.clone();
+                options::change(act, &r.base, &r.theme, &mut r.settings);
+                if r.settings == before {
+                    return Ok(());
+                }
+                self.problem = settings::save(&r.file, &r.settings).err();
+                if self.problem.is_some() {
+                    // Lo que se ve tiene que ser lo que hay guardado.
+                    r.settings = before;
+                } else {
+                    r.tune();
+                    session::settings_changed(&r.file);
+                }
+            }
+        }
+        self.paint_setup()?;
+        self.paint_options()
     }
 
     fn scroll_to(&mut self, wanted: f32) -> Result<()> {
@@ -509,8 +699,8 @@ impl Panel {
             self.ui.draw(picture, |pen| {
                 let shape = pen.polygon(&pane.corners, &pane.radii)?;
                 pen.clipped(&shape, || match offer {
-                    Offer::Theme(_, theme, photo) => {
-                        preview::theme(pen, frame, theme, photo.as_ref(), &self.props)
+                    Offer::Theme(r) => {
+                        preview::theme(pen, frame, &r.theme, r.photo.as_ref(), &self.props)
                     }
                     Offer::Windows(photo) => {
                         preview::windows(pen, frame, photo.as_ref(), &self.props)
@@ -540,7 +730,7 @@ impl Panel {
     /// Si esa hoja es lo que hay ahora en el escritorio.
     fn is_current(&self, offer: &Offer) -> bool {
         match offer {
-            Offer::Theme(file, ..) => self.current.as_ref() == Some(file),
+            Offer::Theme(r) => self.current.as_ref() == Some(&r.file),
             Offer::Windows(_) => !self.themed,
             Offer::Broken(..) => false,
         }
@@ -548,10 +738,19 @@ impl Panel {
 
     fn is_busy(&self, offer: &Offer) -> bool {
         match (&self.busy, offer) {
-            (Busy::Opening(wanted, _), Offer::Theme(file, ..)) => wanted == file,
+            (Busy::Opening(wanted, ..), Offer::Theme(r)) => *wanted == r.file,
             (Busy::Restoring(_), Offer::Windows(_)) => true,
+            // Lo han pedido desde el dock.
+            (Busy::No, Offer::Theme(_)) => self.locked() && self.is_current(offer),
             _ => false,
         }
+    }
+
+    /// Mientras se pone un tema no se puede pedir otro. Si no acaba nunca, se suelta: hay
+    /// que poder restaurar Windows.
+    fn locked(&self) -> bool {
+        !matches!(self.busy, Busy::No)
+            || self.loading.is_some_and(|since| since.elapsed() < PATIENCE)
     }
 
     /// Lo que cambia al usarla: cabecera, nombres y bordes.
@@ -564,7 +763,9 @@ impl Panel {
         let Some(header) = &self.header else {
             return Ok(());
         };
+        let last = self.tiles.len();
         let (hint, color) = match (&self.problem, self.current.is_some()) {
+            (None, _) if self.locked() => ("Un momento: Windows está cambiando", QUIET),
             (Some(problem), _) => (problem.lines().next().unwrap_or_default(), WRONG),
             (None, true) => ("Apps y más opciones: clic derecho en el dock", QUIET),
             (None, false) => ("Elige un escritorio", QUIET),
@@ -575,21 +776,30 @@ impl Panel {
             pen.svg(LOGO, LOGO_SIDE, v2(left, middle - side / 2.0), side)?;
             let name = v2(left + side + pen.px(14.0), middle);
             pen.write("SlopUiFy", name, &style(30.0, 600, TEXT), Align::Left)?;
-            let end = v2(self.size.x - left, middle);
+            let (lit, focus) = (self.over == Some(last), self.focus == Some(last));
+            options::paint_corner(pen, self.size.x, "\u{E713}", lit, focus)?;
+            let (corner, _) = options::corner(pen.scale, self.size.x);
+            let end = v2(corner.x - pen.px(16.0), middle);
             pen.write(hint, end, &style(15.0, 400, color), Align::Right)?;
             Ok(())
         })
     }
 
     fn paint_cover(&self, i: usize) -> Result<()> {
+        let Some(tile) = self.tiles.get(i) else {
+            return self.paint_header();
+        };
         let Tile {
             offer, pane, cover, ..
-        } = &self.tiles[i];
+        } = tile;
         let (current, busy) = (self.is_current(offer), self.is_busy(offer));
+        // Apagada: mientras se pone otro tema, no se puede pulsar.
+        let off = self.locked() && !busy;
+        tile.root.SetOpacity(if off { 0.4 } else { 1.0 })?;
         let lit = self.over == Some(i) && !current && self.can_use(offer);
         let (name, state) = match offer {
-            Offer::Theme(_, theme, _) => (
-                theme.name.as_str(),
+            Offer::Theme(r) => (
+                r.theme.name.as_str(),
                 match (busy, current) {
                     (true, _) => "Poniendo…",
                     (_, true) => "Puesto",
@@ -658,12 +868,14 @@ impl Panel {
     }
 
     fn can_use(&self, offer: &Offer) -> bool {
-        matches!(self.busy, Busy::No)
-            && !self.is_current(offer)
-            && !matches!(offer, Offer::Broken(..))
+        !self.locked() && !self.is_current(offer) && !matches!(offer, Offer::Broken(..))
     }
 
     fn at(&self, x: f32, y: f32) -> Option<usize> {
+        let (corner, side) = options::corner(self.ui.scale, self.size.x);
+        if (corner.x..corner.x + side).contains(&x) && (corner.y..corner.y + side).contains(&y) {
+            return Some(self.tiles.len());
+        }
         let (x, y) = (x - self.ui.px(MARGIN), y - self.ui.px(HEADER));
         if y < 0.0 {
             return None;
@@ -686,7 +898,9 @@ impl Panel {
 
     /// La hoja señalada se acerca un poco; pulsada, se hunde.
     fn lift(&self, i: usize) -> Result<()> {
-        let tile = &self.tiles[i];
+        let Some(tile) = self.tiles.get(i) else {
+            return Ok(());
+        };
         let usable = self.can_use(&tile.offer);
         let to = match (usable && self.over == Some(i), self.pressed == Some(i)) {
             (true, true) => 0.992,
@@ -718,15 +932,25 @@ impl Panel {
     }
 
     fn use_tile(&mut self, i: usize) -> Result<()> {
+        if i == self.tiles.len() {
+            return self.toggle_options();
+        }
         let Some(tile) = self.tiles.get(i).filter(|t| self.can_use(&t.offer)) else {
             return Ok(());
         };
         self.problem = None;
         match &tile.offer {
-            Offer::Theme(file, ..) => match session::open_theme(file) {
-                Ok(()) => self.busy = Busy::Opening(file.clone(), Instant::now()),
-                Err(why) => self.problem = Some(why),
-            },
+            Offer::Theme(r) => {
+                // La escena puede tardar en contestar: aparte, para no congelar la ventana.
+                let (failed, why) = channel();
+                let file = r.file.clone();
+                std::thread::spawn(move || {
+                    if let Err(e) = session::open_theme(&file) {
+                        let _ = failed.send(e);
+                    }
+                });
+                self.busy = Busy::Opening(r.file.clone(), Instant::now(), why);
+            }
             Offer::Windows(_) => {
                 // Tarda un par de segundos: aparte, para que la ventana siga viva.
                 let (done, result) = channel();
@@ -750,10 +974,20 @@ impl Panel {
     fn watch(&mut self) -> Result<()> {
         let now = (session::current_theme(), session::is_themed());
         let mut changed = now != (self.current.clone(), self.themed);
+        let loading = session::is_busy();
+        if loading {
+            self.loading.get_or_insert(Instant::now());
+        } else {
+            self.loading = None;
+        }
         (self.current, self.themed) = now;
         match &self.busy {
-            Busy::Opening(wanted, since) => {
-                if self.current.as_ref() == Some(wanted) {
+            Busy::Opening(wanted, since, failed) => {
+                if let Ok(why) = failed.try_recv() {
+                    self.busy = Busy::No;
+                    self.problem = Some(why);
+                    changed = true;
+                } else if self.current.as_ref() == Some(wanted) && !loading {
                     self.busy = Busy::No;
                     changed = true;
                 } else if since.elapsed() > PATIENCE {
@@ -771,16 +1005,20 @@ impl Panel {
             }
             Busy::No => {}
         }
+        let locked = self.locked();
+        changed |= std::mem::replace(&mut self.dimmed, locked) != locked;
         let minute = self.props.facts.minute;
         self.props.facts.update_sample();
         if self.props.facts.minute != minute {
             self.paint_pictures()?;
+            self.paint_setup()?;
         }
         if changed {
             self.paint_state()?;
             if let Some(i) = self.over {
                 self.lift(i)?;
             }
+            self.paint_options()?;
         }
         Ok(())
     }
@@ -788,17 +1026,109 @@ impl Panel {
     /// Al volver a la ventana: puede haber temas nuevos o cambiados.
     fn refresh(&mut self) -> Result<()> {
         if self.seen != stamps() {
+            let file = |p: &Self| {
+                let tile = p.options.as_ref()?.tile;
+                p.ready(tile).map(|r| r.file.clone())
+            };
+            let open = file(self);
             self.load()?;
+            // El mismo tema puede haber cambiado de sitio, o ya no estar.
+            let place = (0..self.tiles.len()).find(|i| {
+                self.ready(*i)
+                    .is_some_and(|r| Some(&r.file) == open.as_ref())
+            });
+            match (&mut self.options, place) {
+                (Some(o), Some(place)) => o.tile = place,
+                (options, _) => *options = None,
+            }
             self.arrange()?;
         }
         self.watch()
     }
 
+    /// El ratón está en ese punto, o fuera de la ventana.
+    fn mouse(&mut self, at: Option<(f32, f32)>) -> Result<()> {
+        let Some(o) = &mut self.options else {
+            let over = at.and_then(|(x, y)| self.at(x, y));
+            return self.point(over);
+        };
+        let over = at.and_then(|(x, y)| o.zones.iter().find(|z| z.contains(x, y)));
+        let over = over.map(|z| z.act);
+        if o.over == over {
+            return Ok(());
+        }
+        o.over = over;
+        self.paint_options()
+    }
+
+    fn press(&mut self) -> Result<()> {
+        if let Some(o) = &mut self.options {
+            o.pressed = o.over;
+            if o.focus.take().is_some() {
+                return self.paint_options();
+            }
+            return Ok(());
+        }
+        self.pressed = self.over;
+        // Con el ratón, el marco del teclado sobra.
+        if let Some(i) = self.focus.take() {
+            self.paint_cover(i)?;
+        }
+        self.over.map_or(Ok(()), |i| self.lift(i))
+    }
+
+    fn release(&mut self) -> Result<()> {
+        if let Some(o) = &mut self.options {
+            return match (o.pressed.take(), o.over) {
+                (Some(pressed), Some(over)) if pressed == over => self.act(over),
+                _ => Ok(()),
+            };
+        }
+        let pressed = self.pressed.take();
+        if let Some(i) = pressed {
+            self.lift(i)?;
+        }
+        match self.over {
+            Some(i) if pressed == Some(i) => self.use_tile(i),
+            _ => Ok(()),
+        }
+    }
+
+    /// Si lo señalado se puede pulsar.
+    fn clickable(&self) -> bool {
+        match (&self.options, self.over) {
+            (Some(o), _) => o.over.is_some(),
+            (None, Some(i)) => self.tiles.get(i).is_none_or(|t| self.can_use(&t.offer)),
+            _ => false,
+        }
+    }
+
     fn key(&mut self, key: VIRTUAL_KEY) -> Result<()> {
-        let last = self.tiles.len() - 1;
-        let from = self.focus;
         // SAFETY: consulta del teclado.
         let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+        if let Some(o) = &mut self.options {
+            let n = o.zones.len();
+            let at = o
+                .focus
+                .and_then(|f| o.zones.iter().position(|z| z.act == f));
+            let to = match (key, at) {
+                (VK_ESCAPE, _) => return self.act(Act::Back),
+                (VK_RETURN | VK_SPACE, Some(i)) => {
+                    let act = o.zones[i].act;
+                    return self.act(act);
+                }
+                (VK_TAB | VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT, None) => 0,
+                (VK_TAB, Some(i)) if shift => (i + n - 1) % n,
+                (VK_UP | VK_LEFT, Some(i)) => (i + n - 1) % n,
+                (VK_TAB | VK_DOWN | VK_RIGHT, Some(i)) => (i + 1) % n,
+                _ => return Ok(()),
+            };
+            o.focus = o.zones.get(to).map(|z| z.act);
+            return self.paint_options();
+        }
+        // El último es el botón de ajustes.
+        let last = self.tiles.len();
+        let from = self.focus;
         let to = match (key, from) {
             (VK_RETURN | VK_SPACE, Some(i)) => return self.use_tile(i),
             (VK_ESCAPE, _) => None,
@@ -815,9 +1145,9 @@ impl Panel {
         for i in from.into_iter().chain(to) {
             self.paint_cover(i)?;
         }
-        if let Some(i) = to {
+        if let Some(tile) = to.and_then(|i| self.tiles.get(i)) {
             // Que se vea entera la hoja elegida.
-            let (at, size) = (self.tiles[i].pane.at.y, self.tiles[i].pane.size.y);
+            let (at, size) = (tile.pane.at.y, tile.pane.size.y);
             let view = self.size.y - self.ui.px(HEADER) - self.ui.px(MARGIN);
             self.scroll_to(self.scroll.max(at + size - view).min(at))?;
         }
@@ -898,35 +1228,24 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                         dwHoverTime: 0,
                     });
                 }
-                with(|p| p.point(p.at(x as f32, y as f32)));
+                with(|p| p.mouse(Some((x as f32, y as f32))));
             }
             WM_MOUSELEAVE => with(|p| {
                 p.pressed = None;
-                p.point(None)
+                p.mouse(None)
             }),
             WM_LBUTTONDOWN => with(|p| {
-                p.point(p.at(x as f32, y as f32))?;
-                p.pressed = p.over;
-                // Con el ratón, el marco del teclado sobra.
-                if let Some(i) = p.focus.take() {
-                    p.paint_cover(i)?;
-                }
-                p.over.map_or(Ok(()), |i| p.lift(i))
+                p.mouse(Some((x as f32, y as f32)))?;
+                p.press()
             }),
             WM_LBUTTONUP => with(|p| {
-                let pressed = p.pressed.take();
-                if let Some(i) = pressed {
-                    p.lift(i)?;
-                }
-                match p.at(x as f32, y as f32) {
-                    Some(i) if pressed == Some(i) => p.use_tile(i),
-                    _ => Ok(()),
-                }
+                p.mouse(Some((x as f32, y as f32)))?;
+                p.release()
             }),
             WM_SETCURSOR if (lp.0 & 0xFFFF) as u32 == HTCLIENT => {
                 let mut hand = false;
                 with(|p| {
-                    hand = p.over.is_some_and(|i| p.can_use(&p.tiles[i].offer));
+                    hand = p.clickable();
                     Ok(())
                 });
                 let shape = if hand { IDC_HAND } else { IDC_ARROW };
@@ -942,6 +1261,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 };
                 let _ = ScreenToClient(hwnd, &mut at);
                 with(|p| {
+                    if p.options.is_some() {
+                        return Ok(());
+                    }
                     p.scroll_to(p.scroll - turn * p.ui.px(110.0))?;
                     p.point(p.at(at.x as f32, at.y as f32))
                 });

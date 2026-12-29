@@ -4,11 +4,13 @@
 //! `v`, desde el borde de la pantalla hacia dentro. `Axis` los pasa a píxeles.
 
 use slopuify::theme::{
-    Align, Click, Dock as Spec, DockClock, Label, Length, Side, Start, StartIcon, StartMark, Theme,
+    Align, Click, Dock as Spec, DockClock, Label, Length, Rgba, Side, Start, StartIcon, StartMark,
+    TextStyle, Theme,
 };
 use windows::{
     UI::Composition::{
-        Desktop::DesktopWindowTarget, RectangleClip, SpriteVisual, Visual, VisualCollection,
+        ContainerVisual, Desktop::DesktopWindowTarget, RectangleClip, SpriteVisual, Visual,
+        VisualCollection,
     },
     Win32::{
         Foundation::{HWND, RECT},
@@ -19,7 +21,7 @@ use windows::{
 use windows_numerics::{Vector2, Vector3};
 
 use super::{
-    apps::{self, App},
+    apps::{self, App, Own},
     facts::Facts,
     shelf::Shelf,
     ui::*,
@@ -38,6 +40,32 @@ const ROOM_SIDE: f32 = 480.0;
 /// Lo que se asoma un icono al pulsarlo, y lo que salta al abrirse.
 const NUDGE: f32 = 8.0;
 const HOP: f32 = 26.0;
+/// Escondido, la franja del borde que lo hace volver.
+const TRIGGER: f32 = 2.0;
+/// Segundos que tarda en esconderse: al quitar el ratón y recién puesto el tema.
+const LINGER: f32 = 0.5;
+const LINGER_FIRST: f32 = 2.2;
+/// Rapidez con la que se esconde y vuelve.
+const HIDE_SPEED: f32 = 13.0;
+
+/// Los iconos del principio que no son apps. En un dock con marca, esa marca ya hace de
+/// Inicio o de apagado.
+pub fn own_icons(spec: &Spec) -> Vec<Own> {
+    let first = matches!(spec.start, Start::Icon(_)).then_some(first_own(spec));
+    first
+        .into_iter()
+        .chain(spec.search.then_some(Own::Search))
+        .collect()
+}
+
+/// Sin Inicio no habría forma de apagar el PC: su sitio lo ocupa el botón de apagado.
+pub fn first_own(spec: &Spec) -> Own {
+    if spec.show_start {
+        Own::Start
+    } else {
+        Own::Power
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct Axis {
@@ -145,6 +173,13 @@ pub struct Dock {
     pub shelf: Shelf<Look>,
     inside: bool,
     scale: f32,
+    /// Lo que se desplaza al esconderse. Aparte de la raíz, que tiene su animación.
+    body: ContainerVisual,
+    hidden: bool,
+    /// De 0, a la vista, a 1, escondido del todo.
+    away: f32,
+    /// Segundos que faltan para esconderse.
+    linger: f32,
 }
 
 impl Dock {
@@ -162,7 +197,9 @@ impl Dock {
         let input = create_window(Role::DockInput, window, true)?;
 
         let root = ui.c.CreateContainerVisual()?;
-        let layers = root.Children()?;
+        let body = ui.c.CreateContainerVisual()?;
+        root.Children()?.InsertAtTop(&body)?;
+        let layers = body.Children()?;
         let flush = (full && spec.margin == 0.0).then_some(spec.edge);
         let start = axis.size(ui.px(100.0), ui.px(spec.thickness));
         let material = theme.material(&spec.surface);
@@ -176,24 +213,25 @@ impl Dock {
         layers.InsertAtTop(&bin.canvas.visual)?;
 
         let mut fixed = Vec::new();
-        match &spec.start {
-            Start::Icon(_) => {
-                let app = App::start();
-                let look = Look::new(ui, &layers, &spec, axis, &app)?;
-                fixed.push((app, look));
-            }
-            Start::Mark(mark) => {
-                let size = axis.size(ui.px(HEAD), ui.px(spec.thickness));
-                let head = ui.canvas(size.x, size.y)?;
-                ui.draw(&head, |pen| paint_mark(pen, mark, size, axis.vertical()))?;
-                let at = axis.at(
-                    ui.px(spec.margin),
-                    ui.px(spec.margin),
-                    ui.px(spec.thickness),
-                );
-                head.visual.SetOffset(at)?;
-                layers.InsertAtTop(&head.visual)?;
-            }
+        for own in own_icons(&spec) {
+            let app = App::own(own);
+            let look = Look::new(ui, &layers, &spec, axis, &app)?;
+            fixed.push((app, look));
+        }
+        if let Start::Mark(mark) = &spec.start {
+            let size = axis.size(ui.px(HEAD), ui.px(spec.thickness));
+            let head = ui.canvas(size.x, size.y)?;
+            let own = first_own(&spec);
+            ui.draw(&head, |pen| {
+                paint_mark(pen, mark, own, size, axis.vertical())
+            })?;
+            let at = axis.at(
+                ui.px(spec.margin),
+                ui.px(spec.margin),
+                ui.px(spec.thickness),
+            );
+            head.visual.SetOffset(at)?;
+            layers.InsertAtTop(&head.visual)?;
         }
         let foot = match &spec.clock {
             Some(_) => {
@@ -212,8 +250,10 @@ impl Dock {
 
         let target = ui.attach(hwnd, &root)?;
         ui.enter(&root.cast::<Visual>()?, v3(0.0, 0.0), spec.enter.as_ref())?;
-        let taken = ui.px(spec.thickness + 2.0 * spec.margin);
-        reserve(hwnd, spec.edge, axis.area((0.0, axis.along), (0.0, taken)));
+        if !spec.auto_hide {
+            let taken = ui.px(spec.thickness + 2.0 * spec.margin);
+            reserve(hwnd, spec.edge, axis.area((0.0, axis.along), (0.0, taken)));
+        }
         let shelf = Shelf::new(spec.icons.size + spec.icons.gap, sep.space, fixed);
         let mut dock = Self {
             _target: target,
@@ -230,9 +270,17 @@ impl Dock {
             shelf,
             inside: false,
             scale: ui.scale,
+            body,
+            hidden: false,
+            away: 0.0,
+            linger: LINGER_FIRST,
         };
         dock.sync(ui)?;
         dock.shelf.settle();
+        if dock.spec.enter.is_none() {
+            let size = dock.spec.icons.size;
+            dock.shelf.items.iter_mut().for_each(|i| i.view.size = size);
+        }
         dock.layout()?;
         dock.place_input()?;
         dock.show(true);
@@ -321,7 +369,7 @@ impl Dock {
         let from_start = u / s - self.spec.margin;
         let from_end = (self.axis.along - u) / s - self.spec.margin;
         if from_start < HEAD && matches!(self.spec.start, Start::Mark(_)) {
-            apps::press_with_win(None);
+            first_own(&self.spec).press();
         } else if from_end < FOOT && self.foot.is_some() {
             apps::press_with_win(Some(if from_end < TIME { b'N' } else { b'A' }));
         } else {
@@ -394,7 +442,40 @@ impl Dock {
             }
         }
         self.layout()?;
-        Ok(moving)
+        Ok(self.hide(dt)? || moving)
+    }
+
+    /// Se esconde cuando nadie lo usa. Devuelve si todavía le falta algo.
+    fn hide(&mut self, dt: f32) -> Result<bool> {
+        if !self.spec.auto_hide {
+            return Ok(false);
+        }
+        if self.inside || self.shelf.in_use() {
+            self.linger = LINGER;
+        } else {
+            self.linger -= dt;
+        }
+        let hidden = self.linger <= 0.0;
+        if hidden != self.hidden {
+            self.hidden = hidden;
+            self.place_input()?;
+        }
+        let target = hidden as u8 as f32;
+        self.away += (target - self.away) * (1.0 - (-dt * HIDE_SPEED).exp());
+        if (target - self.away).abs() < 0.002 {
+            self.away = target;
+        }
+        // Un poco más que el dock, para que se vaya también su sombra.
+        let far = (self.spec.margin + self.spec.thickness + 40.0) * self.scale * self.away;
+        let (x, y) = match self.spec.edge {
+            Side::Left => (-far, 0.0),
+            Side::Right => (far, 0.0),
+            Side::Top => (0.0, -far),
+            Side::Bottom => (0.0, far),
+        };
+        self.body.SetOffset(v3(x, y))?;
+        let waiting = !hidden && !self.inside && !self.shelf.in_use();
+        Ok(waiting || self.away != target)
     }
 
     fn layout(&self) -> Result<()> {
@@ -513,14 +594,20 @@ impl Dock {
             0.0
         };
         let margin = self.spec.margin * self.scale;
-        let inner = margin + self.thickness(zoom) + 50.0 * grow * s;
+        let inner = if self.hidden {
+            (TRIGGER * self.scale).ceil()
+        } else {
+            margin + self.thickness(zoom) + 50.0 * grow * s
+        };
+        // Al volver, el ratón está en el mismo borde: ahí también tiene que contar.
+        let outer = if self.spec.auto_hide { 0.0 } else { margin };
         let r = if self.full() {
             self.axis.area((0.0, self.axis.along), (0.0, inner))
         } else {
             let icons = &self.spec.icons;
             let long = (self.shelf.rest().1 - icons.gap + 2.0 * icons.padding + 150.0 * grow) * s;
             let start = (self.axis.along - long) / 2.0;
-            self.axis.area((start, start + long), (margin, inner))
+            self.axis.area((start, start + long), (outer, inner))
         };
         // SAFETY: ventana de este hilo.
         unsafe {
@@ -549,7 +636,7 @@ impl Look {
         let big = ui.px(icons.size * (1.0 + spec.hover.grow));
         let color = ui.canvas(big, big)?;
         let mut printed = None;
-        match (&app.icon, &spec.start) {
+        match (&app.icon, app.own) {
             (Some(pixels), _) => {
                 let corner = v2(0.0, 0.0);
                 ui.draw(&color, |pen| pen.image(pixels, corner, big))?;
@@ -561,10 +648,10 @@ impl Look {
                     printed = Some(canvas);
                 }
             }
-            (None, Start::Icon(start)) => {
-                ui.draw(&color, |pen| paint_start(pen, start, v2(0.0, 0.0), big))?
-            }
-            (None, Start::Mark(_)) => {}
+            (None, Some(own)) => ui.draw(&color, |pen| {
+                paint_own(pen, &spec.start, own, v2(0.0, 0.0), big)
+            })?,
+            (None, None) => {}
         }
         let label = Tag::new(ui, &app.name, &spec.label, false)?;
         // Debajo del dock: al deslizarse, sale de detrás.
@@ -616,13 +703,59 @@ impl Look {
     }
 }
 
-/// La letra o el símbolo que hace de botón de Inicio.
-pub fn paint_mark(pen: &Pen, mark: &StartMark, size: Vector2, vertical: bool) -> Result<()> {
+fn glyph(own: Own) -> &'static str {
+    match own {
+        Own::Start => "\u{E782}",
+        Own::Search => "\u{E721}",
+        Own::Power => "\u{E7E8}",
+    }
+}
+
+fn symbols(size: f32, color: Rgba) -> TextStyle {
+    TextStyle {
+        font: Some("Segoe Fluent Icons".into()),
+        size,
+        weight: 400,
+        italic: false,
+        color,
+    }
+}
+
+/// Un icono propio, a `big` píxeles, con el aspecto que el tema da al de Inicio.
+pub fn paint_own(pen: &Pen, start: &Start, own: Own, at: Vector2, big: f32) -> Result<()> {
+    let middle = v2(at.x + big / 2.0, at.y + big / 2.0);
+    let (part, color) = match start {
+        Start::Icon(icon) if own == Own::Start => return paint_start(pen, icon, at, big),
+        Start::Icon(icon) => {
+            pen.round(at.x, at.y, big, big, big * 0.24, icon.plate.into())?;
+            (0.5, icon.panes[3])
+        }
+        // Sin placa, como la marca: el símbolo llena más.
+        Start::Mark(mark) => (0.72, mark.style.color),
+    };
+    let style = symbols(big * part / pen.scale, color);
+    pen.write(glyph(own), middle, &style, Align::Center)?;
+    Ok(())
+}
+
+/// La letra o el símbolo que hace de botón de Inicio o, sin él, el de apagado.
+pub fn paint_mark(
+    pen: &Pen,
+    mark: &StartMark,
+    own: Own,
+    size: Vector2,
+    vertical: bool,
+) -> Result<()> {
     let mut at = if vertical {
         v2(size.x / 2.0, pen.px(52.0))
     } else {
         v2(pen.px(52.0), size.y / 2.0)
     };
+    if own != Own::Start {
+        let style = symbols(mark.style.size * 0.65, mark.style.color);
+        pen.write(glyph(own), at, &style, Align::Center)?;
+        return Ok(());
+    }
     if mark.dot.is_some() {
         at.x -= pen.px(4.0);
     }
@@ -642,7 +775,7 @@ pub fn paint_mark(pen: &Pen, mark: &StartMark, size: Vector2, vertical: bool) ->
 }
 
 /// Las cuatro ventanitas de Inicio, a `big` píxeles.
-pub fn paint_start(pen: &Pen, start: &StartIcon, at: Vector2, big: f32) -> Result<()> {
+fn paint_start(pen: &Pen, start: &StartIcon, at: Vector2, big: f32) -> Result<()> {
     pen.round(at.x, at.y, big, big, big * 0.24, start.plate.into())?;
     let (side, gap) = (big * 0.22, big * 0.07);
     let first = (big - 2.0 * side - gap) / 2.0;

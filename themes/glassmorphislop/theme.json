@@ -43,6 +43,7 @@
         "plate": "#FFFFFF3C",
         "panes": ["#7EE7FFFF", "#FF9ED6FF", "#C4AAFFFF", "#FFFFFFFF"]
       },
+      "search": true,
       "hover": { "grow": 0.6, "reach": 74 },
       "click": "bounce",
       "speed": 20,

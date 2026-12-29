@@ -95,7 +95,9 @@ pub fn theme(
         }
         let area = beside(screen, theme.dock(), 1.0);
         for piece in &theme.pieces {
-            if let Piece::Bar(b) = piece {
+            if let Piece::Bar(b) = piece
+                && b.visible
+            {
                 let size = v2(
                     (area.right - area.left) as f32 - 2.0 * b.side_margin,
                     b.height,
@@ -199,20 +201,30 @@ fn apps(pen: &Pen, screen: RECT, theme: &Theme, spec: &Dock, props: &Props) -> R
     } as f32;
     let axis = Axis::new(spec.edge, screen, depth);
     let (icons, full) = (&spec.icons, spec.length == Length::Full);
-    let (margin, thickness) = (spec.margin, spec.thickness);
+    let thickness = spec.thickness;
+    // El que se esconde sale a medias.
+    let margin = if spec.auto_hide {
+        -thickness * 0.6
+    } else {
+        spec.margin
+    };
     let pitch = icons.size + icons.gap;
-    let own = matches!(spec.start, Start::Icon(_)) as usize;
+    let mine = dock::own_icons(spec);
+    let own = mine.len();
     let count = props.apps.len() + own;
     let rest = (count as f32 * pitch).max(1.0);
 
     // Igual que en el dock de verdad: si no caben, encogen.
     let (center, zoom) = if full {
-        let head = if own == 0 { dock::HEAD } else { dock::END } + margin;
+        let head = match spec.start {
+            Start::Mark(_) => dock::HEAD,
+            Start::Icon(_) => dock::END,
+        } + spec.margin;
         let foot = if spec.clock.is_some() {
             dock::FOOT
         } else {
             dock::END
-        } + margin;
+        } + spec.margin;
         let room = axis.along - head - foot;
         (head + room / 2.0, (room / rest).min(1.0))
     } else {
@@ -220,7 +232,7 @@ fn apps(pen: &Pen, screen: RECT, theme: &Theme, spec: &Dock, props: &Props) -> R
         (axis.along / 2.0, ((axis.along - 120.0) / wanted).min(1.0))
     };
     let (long, thick) = if full {
-        (axis.along - 2.0 * margin, thickness)
+        (axis.along - 2.0 * spec.margin, thickness)
     } else {
         let long = (rest - icons.gap + 2.0 * icons.padding) * zoom;
         (long, thickness * zoom)
@@ -234,17 +246,23 @@ fn apps(pen: &Pen, screen: RECT, theme: &Theme, spec: &Dock, props: &Props) -> R
         axis.size(long, thick),
         &spec.surface,
         theme.material(&spec.surface),
-        (full && margin == 0.0).then_some(spec.edge),
+        (full && spec.margin == 0.0).then_some(spec.edge),
     )?;
 
     if let Start::Mark(mark) = &spec.start {
         let size = axis.size(dock::HEAD, thickness);
-        pen.zoomed(corner(margin, margin, thickness), 1.0, &theme.font, |pen| {
-            dock::paint_mark(pen, mark, size, axis.vertical())
-        })?;
+        pen.zoomed(
+            corner(spec.margin, margin, thickness),
+            1.0,
+            &theme.font,
+            |pen| {
+                let own = dock::first_own(spec);
+                dock::paint_mark(pen, mark, own, size, axis.vertical())
+            },
+        )?;
     }
     if let Some(clock) = &spec.clock {
-        let at = corner(axis.along - margin - dock::FOOT, margin, thickness);
+        let at = corner(axis.along - spec.margin - dock::FOOT, margin, thickness);
         pen.zoomed(at, 1.0, &theme.font, |pen| {
             let size = (dock::FOOT, thickness);
             dock::paint_clock(pen, clock, &props.facts, size, axis.vertical())
@@ -262,9 +280,7 @@ fn apps(pen: &Pen, screen: RECT, theme: &Theme, spec: &Dock, props: &Props) -> R
         let u = center + (i as f32 + 0.5 - count as f32 / 2.0) * pitch * zoom;
         let at = corner(u - side / 2.0, floor, side);
         if i < own {
-            if let Start::Icon(start) = &spec.start {
-                dock::paint_start(pen, start, at, side)?;
-            }
+            dock::paint_own(pen, &spec.start, mine[i], at, side)?;
             continue;
         }
         let Some(pixels) = &props.apps[i - own].icon else {

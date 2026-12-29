@@ -65,6 +65,7 @@
         "style": { "size": 46, "weight": 600, "color": "#141413FF" },
         "dot": "#D97757FF"
       },
+      "search": true,
       "hover": { "shift": 4 },
       "click": "nudge",
       "speed": 26,

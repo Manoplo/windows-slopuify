@@ -19,13 +19,24 @@ use windows::{
 
 use slopuify::pins;
 
+use super::ui::{Event, push};
+
 pub struct App {
     pub name: String,
     /// `None` en las piezas propias, que se dibujan a mano.
     pub icon: Option<Pixels>,
+    pub own: Option<Own>,
     /// Lo que se guarda en la lista del usuario y lo que se abre.
     pub target: String,
     exe: String,
+}
+
+/// Los iconos que no son apps.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Own {
+    Start,
+    Search,
+    Power,
 }
 
 /// Imagen BGRA con alfa premultiplicado.
@@ -62,17 +73,24 @@ impl App {
         Ok(Self {
             name: pins::name(&item)?.trim_end_matches(".exe").into(),
             icon: Some(icon),
+            own: None,
             target: target.into(),
             exe,
         })
     }
 
-    /// El botón de Inicio.
-    pub fn start() -> Self {
+    pub fn own(own: Own) -> Self {
+        let name = match own {
+            Own::Start => "Inicio",
+            Own::Search => "Buscar",
+            Own::Power => "Apagar",
+        };
         Self {
-            name: "Inicio".into(),
+            name: name.into(),
             icon: None,
-            target: START.into(),
+            own: Some(own),
+            // No puede ser una app: los identificadores de Windows no llevan espacios.
+            target: format!("slopuify {name}"),
             exe: String::new(),
         }
     }
@@ -97,8 +115,8 @@ impl App {
     /// Abre la app, la trae al frente, alterna entre sus ventanas o minimiza la única.
     /// Devuelve si la está abriendo de cero.
     pub fn activate(&self, windows: &[HWND]) -> bool {
-        if self.target == START {
-            press_with_win(None);
+        if let Some(own) = self.own {
+            own.press();
             return false;
         }
         match windows {
@@ -115,8 +133,15 @@ impl App {
     }
 }
 
-/// No puede ser una app: los identificadores de Windows no llevan espacios.
-const START: &str = "slopuify inicio";
+impl Own {
+    pub fn press(self) {
+        match self {
+            Self::Start => press_with_win(None),
+            Self::Search => press_with_win(Some(b'S')),
+            Self::Power => push(Event::Power),
+        }
+    }
+}
 
 pub fn bring(hwnd: HWND) {
     // SAFETY: un hwnd caducado solo hace fallar la llamada.
@@ -143,7 +168,7 @@ pub fn close(hwnd: HWND) {
 }
 
 /// Pulsa la tecla Windows, sola o con una letra: así se abren los paneles del sistema
-/// (Win+A, red y volumen; Win+N, notificaciones) aunque la barra no esté.
+/// (Win+A, red y volumen; Win+N, notificaciones; Win+S, el buscador) aunque la barra no esté.
 pub fn press_with_win(letter: Option<u8>) {
     if super::ui::offscreen() {
         return;

@@ -36,6 +36,7 @@
         "text": ">_",
         "style": { "size": 30, "weight": 700, "color": "#7CFFB2FF" }
       },
+      "search": true,
       "hover": { "grow": 0.15, "reach": 30, "shift": 3 },
       "click": "nudge",
       "speed": 45,
