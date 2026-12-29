@@ -1,10 +1,10 @@
-//! Piezas comunes: ventanas, dibujo en texturas y paneles de cristal.
+//! Lo común a todas las piezas: ventanas, dibujo en texturas y superficies.
 
 use std::{cell::RefCell, collections::VecDeque, sync::LazyLock};
 
 use slopuify::{
     session, snapshot, taskbar,
-    theme::{Dock as Style, Rgba},
+    theme::{Align, Edge, Enter, Material, Rgb, Rgba, Side, Surface, TextStyle},
 };
 
 use crate::{apps::Pixels, drop};
@@ -31,7 +31,10 @@ use windows::{
             Input::KeyboardAndMouse::{
                 ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
             },
-            Shell::{ABM_NEW, ABM_REMOVE, ABM_SETPOS, APPBARDATA, SHAppBarMessage},
+            Shell::{
+                ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_NEW, ABM_REMOVE, ABM_SETPOS,
+                APPBARDATA, SHAppBarMessage,
+            },
             WindowsAndMessaging::*,
         },
     },
@@ -45,13 +48,26 @@ pub const fn v2(x: f32, y: f32) -> Vector2 {
 pub fn v3(x: f32, y: f32) -> Vector3 {
     Vector3 { x, y, z: 0.0 }
 }
-pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color {
+pub fn opaque(c: Rgb) -> Color {
     Color {
-        A: a,
-        R: r,
-        G: g,
-        B: b,
+        A: 255,
+        R: c.r,
+        G: c.g,
+        B: c.b,
     }
+}
+
+/// Contorno irregular alrededor de un centro, como cortado con tijera.
+pub fn blob(cx: f32, cy: f32, r: f32, outline: &[f32]) -> Vec<Vector2> {
+    let n = outline.len() as f32;
+    outline
+        .iter()
+        .enumerate()
+        .map(|(i, k)| {
+            let a = i as f32 / n * std::f32::consts::TAU;
+            v2(cx + r * k * a.cos(), cy + r * k * a.sin())
+        })
+        .collect()
 }
 
 /// Lo que nos cuenta Windows. `wndproc` solo apunta; el bucle principal actúa. Así
@@ -74,7 +90,8 @@ pub enum Event {
     Display,
     ShellBack,
     Menu,
-    Swap,
+    /// Montar el tema con ese número en la lista de `themes`; `None`, el siguiente.
+    Swap(Option<usize>),
     Second,
     Foreground,
     Themed,
@@ -175,13 +192,18 @@ fn appbar(hwnd: HWND) -> APPBARDATA {
 }
 
 /// Mecanismo oficial de Windows para barras: las ventanas maximizadas respetan el hueco.
-pub fn reserve(hwnd: HWND, edge: u32, area: RECT) {
+pub fn reserve(hwnd: HWND, edge: Side, area: RECT) {
     if offscreen() {
         return;
     }
     let mut data = appbar(hwnd);
     data.uCallbackMessage = WM_APP + 9;
-    data.uEdge = edge;
+    data.uEdge = match edge {
+        Side::Left => ABE_LEFT,
+        Side::Right => ABE_RIGHT,
+        Side::Top => ABE_TOP,
+        Side::Bottom => ABE_BOTTOM,
+    };
     data.rc = area;
     // SAFETY: `data` está completo y vive durante las llamadas.
     unsafe {
@@ -293,7 +315,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_RBUTTONUP if role == Role::DockInput as isize || role == Role::Tap as isize => {
                 push(Event::Menu)
             }
-            WM_SWAP => push(Event::Swap),
+            WM_SWAP => push(Event::Swap(None)),
             // Windows se apaga y no espera al bucle principal: se restaura aquí mismo.
             WM_ENDSESSION if role == Role::Control as isize && wp.0 != 0 => {
                 if !offscreen() {
@@ -334,14 +356,15 @@ fn corner(hwnd: HWND) -> (f32, f32) {
 pub struct Ui {
     pub c: Compositor,
     pub scale: f32,
-    pub style: Style,
+    /// La tipografía del tema, para los textos que no dicen otra.
+    pub font: String,
     d2d: ID2D1Device,
     text: IDWriteFactory,
     graphics: CompositionGraphicsDevice,
 }
 
 impl Ui {
-    pub fn new(c: Compositor, scale: f32, style: Style) -> Result<Self> {
+    pub fn new(c: Compositor, scale: f32) -> Result<Self> {
         // SAFETY: llamadas de creación estándar; los punteros de salida son locales.
         unsafe {
             let mut d3d = None;
@@ -363,7 +386,7 @@ impl Ui {
             Ok(Self {
                 c,
                 scale,
-                style,
+                font: String::new(),
                 d2d,
                 text,
                 graphics,
@@ -419,6 +442,7 @@ impl Ui {
                 dc: &dc,
                 text: &self.text,
                 d2d: &self.d2d,
+                font: &self.font,
                 scale: self.scale,
             });
             interop.EndDraw()?;
@@ -427,34 +451,49 @@ impl Ui {
     }
 
     /// Anchura de un texto en píxeles reales.
-    pub fn measure(&self, s: &str, size: f32, weight: i32, face: Face) -> Result<f32> {
-        let layout = text_layout(&self.text, s, size * self.scale, weight, face)?;
+    pub fn measure(&self, s: &str, style: &TextStyle) -> Result<f32> {
+        let layout = text_layout(&self.text, s, style, &self.font, self.scale)?;
         let mut m = DWRITE_TEXT_METRICS::default();
         // SAFETY: `m` es local.
         unsafe { layout.GetMetrics(&mut m)? };
         Ok(m.width)
     }
 
-    pub fn animate_in(
-        &self,
-        visual: &Visual,
-        from: Vector3,
-        to: Vector3,
-        delay: u64,
-    ) -> Result<()> {
+    /// Coloca una pieza en `to`, con la entrada que pida el tema.
+    pub fn enter(&self, visual: &Visual, to: Vector3, enter: Option<&Enter>) -> Result<()> {
+        visual.SetOffset(to)?;
+        let Some(enter) = enter else {
+            return Ok(());
+        };
+        let delay = enter.delay as u64;
+        let Some(side) = enter.from else {
+            return self.fade_in(visual, delay, 700);
+        };
+        let far = self.px(enter.distance);
+        let (x, y) = match side {
+            Side::Left => (-far, 0.0),
+            Side::Right => (far, 0.0),
+            Side::Top => (0.0, -far),
+            Side::Bottom => (0.0, far),
+        };
         // Se pasa un poco del destino y vuelve, como un muelle.
         let ease = self
             .c
             .CreateCubicBezierEasingFunction(v2(0.2, 1.35), v2(0.35, 1.0))?;
         let slide = self.c.CreateVector3KeyFrameAnimation()?;
-        slide.InsertKeyFrame(0.0, from)?;
+        slide.InsertKeyFrame(0.0, v3(to.x + x, to.y + y))?;
         slide.InsertKeyFrameWithEasingFunction(1.0, to, &ease)?;
         slide.SetDuration(ms(850))?;
         slide.SetDelayTime(ms(delay))?;
         slide.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
-        visual.SetOffset(to)?;
         visual.StartAnimation(&HSTRING::from("Offset"), &slide)?;
         self.fade_in(visual, delay, 450)
+    }
+
+    /// Ritmo de los vaivenes del fondo: arranca y frena despacio.
+    pub fn sway(&self) -> Result<CubicBezierEasingFunction> {
+        self.c
+            .CreateCubicBezierEasingFunction(v2(0.45, 0.0), v2(0.55, 1.0))
     }
 
     pub fn fade_in(&self, visual: &Visual, delay: u64, length: u64) -> Result<()> {
@@ -486,52 +525,36 @@ pub struct Canvas {
     surface: CompositionDrawingSurface,
 }
 
-#[derive(Clone, Copy)]
-pub enum Face {
-    Sans,
-    Serif,
-    SerifItalic,
-    /// Los símbolos de Windows 11.
-    Icons,
-}
-
-#[derive(Clone, Copy)]
-pub enum Align {
-    Left,
-    Center,
-    Right,
-}
-
 pub struct Pen<'a> {
     pub dc: &'a ID2D1DeviceContext,
     text: &'a IDWriteFactory,
     d2d: &'a ID2D1Device,
+    font: &'a str,
     scale: f32,
 }
 
-/// `size` en píxeles reales.
 fn text_layout(
     factory: &IDWriteFactory,
     s: &str,
-    size: f32,
-    weight: i32,
-    face: Face,
+    style: &TextStyle,
+    font: &str,
+    scale: f32,
 ) -> Result<IDWriteTextLayout> {
-    let (family, style) = match face {
-        Face::Sans => (w!("Segoe UI Variable Display"), DWRITE_FONT_STYLE_NORMAL),
-        Face::Serif => (w!("Sitka Display"), DWRITE_FONT_STYLE_NORMAL),
-        Face::Icons => (w!("Segoe Fluent Icons"), DWRITE_FONT_STYLE_NORMAL),
-        Face::SerifItalic => (w!("Sitka Display"), DWRITE_FONT_STYLE_ITALIC),
-    };
+    // Si la tipografía no está instalada, Windows pone otra.
+    let family = HSTRING::from(style.font.as_deref().unwrap_or(font));
     // SAFETY: el texto se copia dentro de la maquetación.
     unsafe {
         let format = factory.CreateTextFormat(
-            family,
+            &family,
             None,
-            DWRITE_FONT_WEIGHT(weight),
-            style,
+            DWRITE_FONT_WEIGHT(style.weight),
+            if style.italic {
+                DWRITE_FONT_STYLE_ITALIC
+            } else {
+                DWRITE_FONT_STYLE_NORMAL
+            },
             DWRITE_FONT_STRETCH_NORMAL,
-            size,
+            style.size * scale,
             w!("es-es"),
         )?;
         format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
@@ -553,44 +576,11 @@ impl Pen<'_> {
         unsafe { self.dc.CreateSolidColorBrush(&color, None) }
     }
 
-    pub fn serif(
-        &self,
-        s: &str,
-        at: Vector2,
-        size: f32,
-        weight: i32,
-        c: Color,
-        align: Align,
-    ) -> Result<f32> {
-        self.write(s, at, size, weight, c, align, Face::Serif)
-    }
-
-    /// Texto centrado en vertical sobre `y`. Todo en píxeles reales salvo `size`.
-    pub fn text(
-        &self,
-        s: &str,
-        x: f32,
-        y: f32,
-        size: f32,
-        weight: i32,
-        c: Color,
-        align: Align,
-    ) -> Result<f32> {
-        self.write(s, v2(x, y), size, weight, c, align, Face::Sans)
-    }
-
-    pub fn write(
-        &self,
-        s: &str,
-        at: Vector2,
-        size: f32,
-        weight: i32,
-        c: Color,
-        align: Align,
-        face: Face,
-    ) -> Result<f32> {
+    /// Texto centrado en vertical sobre `at.y`. Devuelve su anchura.
+    pub fn write(&self, s: &str, at: Vector2, style: &TextStyle, align: Align) -> Result<f32> {
         let (x, y) = (at.x, at.y);
-        let layout = text_layout(self.text, s, size * self.scale, weight, face)?;
+        let c = style.color.into();
+        let layout = text_layout(self.text, s, style, self.font, self.scale)?;
         let mut m = DWRITE_TEXT_METRICS::default();
         // SAFETY: `m` es válido y el layout vive durante el dibujo.
         unsafe {
@@ -605,10 +595,6 @@ impl Pen<'_> {
                 .DrawTextLayout(at, &layout, &self.brush(c)?, D2D1_DRAW_TEXT_OPTIONS_NONE);
         }
         Ok(m.width)
-    }
-
-    pub fn pill(&self, w: f32, h: f32, c: Color) -> Result<()> {
-        self.round(0.0, 0.0, w, h, h / 2.0, c)
     }
 
     pub fn round(&self, x: f32, y: f32, w: f32, h: f32, radius: f32, c: Color) -> Result<()> {
@@ -735,8 +721,16 @@ impl Pen<'_> {
         Ok(())
     }
 
-    /// Anillo de progreso, de 0 a 1.
-    pub fn ring(&self, cx: f32, cy: f32, r: f32, thick: f32, value: f32, c: Color) -> Result<()> {
+    /// Anillo de progreso, de 0 a 1, con el color lleno y el vacío.
+    pub fn ring(
+        &self,
+        at: Vector2,
+        r: f32,
+        thick: f32,
+        value: f32,
+        [c, track]: [Color; 2],
+    ) -> Result<()> {
+        let (cx, cy) = (at.x, at.y);
         // SAFETY: la geometría se cierra antes de dibujarla.
         unsafe {
             let base = D2D1_ELLIPSE {
@@ -744,8 +738,7 @@ impl Pen<'_> {
                 radiusX: r,
                 radiusY: r,
             };
-            self.dc
-                .DrawEllipse(&base, &self.brush(rgba(255, 255, 255, 38))?, thick, None);
+            self.dc.DrawEllipse(&base, &self.brush(track)?, thick, None);
             let value = value.clamp(0.005, 0.999);
             let factory = self.d2d.GetFactory()?;
             let path = factory.CreatePathGeometry()?;
@@ -782,83 +775,111 @@ impl Pen<'_> {
     }
 }
 
-/// El cristal de siempre, pero capaz de cambiar de tamaño mientras se ve.
+/// Una superficie del tema, capaz de cambiar de tamaño mientras se ve.
 pub struct Panel {
     pub root: ContainerVisual,
     sized: Vec<Visual>,
     clips: Vec<RectangleClip>,
-    outline: CompositionRoundedRectangleGeometry,
-    mask: CompositionRoundedRectangleGeometry,
-    surface: CompositionVisualSurface,
-    stroke: f32,
+    outline: Option<(CompositionRoundedRectangleGeometry, f32)>,
+    shadow: Option<(
+        CompositionRoundedRectangleGeometry,
+        CompositionVisualSurface,
+    )>,
+    /// La línea de una pieza pegada a un borde, solo por el lado de dentro.
+    rim: Option<(SpriteVisual, Side, f32)>,
 }
 
 impl Panel {
-    /// `shade` oscurece el cristal para que el texto se lea sobre cualquier fondo.
-    pub fn new(ui: &Ui, w: f32, h: f32, radius: f32, shade: Color) -> Result<Self> {
-        let (c, st) = (&ui.c, &ui.style);
+    /// `flush`: el borde de la pantalla al que va pegada de lado a lado, si lo está.
+    pub fn new(
+        ui: &Ui,
+        w: f32,
+        h: f32,
+        surface: &Surface,
+        material: &Material,
+        flush: Option<Side>,
+    ) -> Result<Self> {
+        let c = &ui.c;
         let root = c.CreateContainerVisual()?;
         let layers = root.Children()?;
-        let mut sized: Vec<Visual> = Vec::new();
-        let mut clips = Vec::new();
+        let mut panel = Self {
+            root,
+            sized: Vec::new(),
+            clips: Vec::new(),
+            outline: None,
+            shadow: None,
+            rim: None,
+        };
+        let radius = surface.radius * ui.scale;
+        let r = v2(radius, radius);
 
-        let mask = c.CreateRoundedRectangleGeometry()?;
-        mask.SetCornerRadius(v2(radius, radius))?;
-        let fill = c.CreateSpriteShapeWithGeometry(&mask)?;
-        fill.SetFillBrush(&c.CreateColorBrushWithColor(rgba(0, 0, 0, 255))?)?;
-        let shape = c.CreateShapeVisual()?;
-        shape.Shapes()?.Append(&fill)?;
-        sized.push(shape.cast()?);
-        let surface = c.CreateVisualSurface()?;
-        surface.SetSourceVisual(&shape)?;
-        let shadow = c.CreateDropShadow()?;
-        shadow.SetBlurRadius(st.shadow.blur * ui.scale)?;
-        shadow.SetOffset(v3(0.0, st.shadow.offset_y * ui.scale))?;
-        shadow.SetColor(Color::from(st.shadow.color))?;
-        shadow.SetMask(&c.CreateSurfaceBrushWithSurface(&surface)?)?;
-        let caster = c.CreateSpriteVisual()?;
-        caster.SetShadow(&shadow)?;
-        layers.InsertAtTop(&caster)?;
-        sized.push(caster.cast()?);
+        if let Some(st) = &material.shadow {
+            let mask = c.CreateRoundedRectangleGeometry()?;
+            mask.SetCornerRadius(r)?;
+            let fill = c.CreateSpriteShapeWithGeometry(&mask)?;
+            let black = Rgb::new(0, 0, 0);
+            fill.SetFillBrush(&c.CreateColorBrushWithColor(opaque(black))?)?;
+            let shape = c.CreateShapeVisual()?;
+            shape.Shapes()?.Append(&fill)?;
+            panel.sized.push(shape.cast()?);
+            let source = c.CreateVisualSurface()?;
+            source.SetSourceVisual(&shape)?;
+            let shadow = c.CreateDropShadow()?;
+            shadow.SetBlurRadius(st.blur * ui.scale)?;
+            shadow.SetOffset(v3(0.0, st.offset_y * ui.scale))?;
+            shadow.SetColor(Color::from(st.color))?;
+            shadow.SetMask(&c.CreateSurfaceBrushWithSurface(&source)?)?;
+            let caster = c.CreateSpriteVisual()?;
+            caster.SetShadow(&shadow)?;
+            layers.InsertAtTop(&caster)?;
+            panel.sized.push(caster.cast()?);
+            panel.shadow = Some((mask, source));
+        }
 
         let tint = |t: Rgba, b: Rgba| ui.gradient(t.into(), b.into());
-        let brushes: [CompositionBrush; 3] = [
-            c.CreateHostBackdropBrush()?.cast()?,
-            c.CreateColorBrushWithColor(shade)?.cast()?,
-            tint(st.tint.top, st.tint.bottom)?.cast()?,
-        ];
+        let mut brushes: Vec<CompositionBrush> = Vec::new();
+        if material.blur {
+            brushes.push(c.CreateHostBackdropBrush()?.cast()?);
+        }
+        if let Some(shade) = surface.shade {
+            brushes.push(c.CreateColorBrushWithColor(shade.into())?.cast()?);
+        }
+        brushes.push(tint(material.fill.top, material.fill.bottom)?.cast()?);
         for brush in brushes {
             let v = c.CreateSpriteVisual()?;
             v.SetBrush(&brush)?;
-            let r = v2(radius, radius);
             let clip = c.CreateRectangleClipWithSidesAndRadius(0.0, 0.0, w, h, r, r, r, r)?;
             v.SetClip(&clip)?;
             layers.InsertAtTop(&v)?;
-            sized.push(v.cast()?);
-            clips.push(clip);
+            panel.sized.push(v.cast()?);
+            panel.clips.push(clip);
         }
 
-        let stroke = st.edge.width * ui.scale;
-        let outline = c.CreateRoundedRectangleGeometry()?;
-        outline.SetOffset(v2(stroke / 2.0, stroke / 2.0))?;
-        outline.SetCornerRadius(v2(radius - stroke / 2.0, radius - stroke / 2.0))?;
-        let line = c.CreateSpriteShapeWithGeometry(&outline)?;
-        line.SetStrokeThickness(stroke)?;
-        line.SetStrokeBrush(&tint(st.edge.top, st.edge.bottom)?)?;
-        let edge = c.CreateShapeVisual()?;
-        edge.Shapes()?.Append(&line)?;
-        layers.InsertAtTop(&edge)?;
-        sized.push(edge.cast()?);
-
-        let panel = Self {
-            root,
-            sized,
-            clips,
-            outline,
-            mask,
-            surface,
-            stroke,
-        };
+        match (&material.edge, flush) {
+            (Some(edge), Some(side)) if edge.width > 0.0 => {
+                let thick = ui.px(edge.width).max(1.0);
+                let rim = ui.solid(thick, thick, edge.top.into())?;
+                layers.InsertAtTop(&rim)?;
+                panel.rim = Some((rim, side, thick));
+            }
+            (Some(edge), None) if edge.width > 0.0 => {
+                let Edge { width, top, bottom } = edge;
+                let stroke = width * ui.scale;
+                let outline = c.CreateRoundedRectangleGeometry()?;
+                outline.SetOffset(v2(stroke / 2.0, stroke / 2.0))?;
+                let r = (radius - stroke / 2.0).max(0.0);
+                outline.SetCornerRadius(v2(r, r))?;
+                let line = c.CreateSpriteShapeWithGeometry(&outline)?;
+                line.SetStrokeThickness(stroke)?;
+                line.SetStrokeBrush(&tint(*top, *bottom)?)?;
+                let shape = c.CreateShapeVisual()?;
+                shape.Shapes()?.Append(&line)?;
+                layers.InsertAtTop(&shape)?;
+                panel.sized.push(shape.cast()?);
+                panel.outline = Some((outline, stroke));
+            }
+            _ => {}
+        }
         panel.resize(w, h)?;
         Ok(panel)
     }
@@ -871,9 +892,24 @@ impl Panel {
             clip.SetRight(w)?;
             clip.SetBottom(h)?;
         }
-        self.mask.SetSize(v2(w, h))?;
-        self.surface.SetSourceSize(v2(w, h))?;
-        self.outline.SetSize(v2(w - self.stroke, h - self.stroke))
+        if let Some((mask, source)) = &self.shadow {
+            mask.SetSize(v2(w, h))?;
+            source.SetSourceSize(v2(w, h))?;
+        }
+        if let Some((rim, side, thick)) = &self.rim {
+            let (size, at) = match side {
+                Side::Left => (v2(*thick, h), v3(w - thick, 0.0)),
+                Side::Right => (v2(*thick, h), v3(0.0, 0.0)),
+                Side::Top => (v2(w, *thick), v3(0.0, h - thick)),
+                Side::Bottom => (v2(w, *thick), v3(0.0, 0.0)),
+            };
+            rim.SetSize(size)?;
+            rim.SetOffset(at)?;
+        }
+        if let Some((outline, stroke)) = &self.outline {
+            outline.SetSize(v2(w - stroke, h - stroke))?;
+        }
+        Ok(())
     }
 }
 
