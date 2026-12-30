@@ -212,6 +212,11 @@ impl<V> Shelf<V> {
         self.cursor.map(|p| p.0)
     }
 
+    /// Si hay algo entre manos: un botón pulsado o un arrastre.
+    pub fn in_use(&self) -> bool {
+        self.press.is_some() || self.dragging()
+    }
+
     pub fn dragging(&self) -> bool {
         self.held.is_some() || self.incoming
     }
@@ -555,7 +560,7 @@ mod tests {
     use super::*;
 
     fn app(name: &str) -> App {
-        let mut app = App::start();
+        let mut app = App::own(apps::Own::Start);
         app.target = name.into();
         app
     }

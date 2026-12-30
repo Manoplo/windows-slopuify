@@ -5,12 +5,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use slopuify::{system::data_file, theme::Theme};
+use slopuify::{settings, system::data_file, theme::Theme};
 
 /// Un tema ya comprobado, listo para montar.
 #[derive(Clone)]
 pub struct Loaded {
     pub file: PathBuf,
+    /// Con los ajustes del usuario ya aplicados.
     pub theme: Theme,
 }
 
@@ -34,8 +35,9 @@ impl Loaded {
     pub fn open(file: &Path) -> Result<Self, String> {
         // Absoluta: así sigue valiendo al compararla o si cambia la carpeta actual.
         let file = std::path::absolute(file).map_err(|e| e.to_string())?;
-        let theme = Theme::load(&file)
+        let mut theme = Theme::load(&file)
             .map_err(|e| format!("{} no se puede usar:\n\n{e}", file.display()))?;
+        settings::load(&file).apply(&mut theme);
         Ok(Self { file, theme })
     }
 }

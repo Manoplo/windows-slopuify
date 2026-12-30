@@ -3,7 +3,7 @@
 use slopuify::theme::{Background as Spec, Cutout, Glow, Layer, Rgba, Stroke};
 use windows::{
     UI::Composition::{Desktop::DesktopWindowTarget, *},
-    Win32::Foundation::RECT,
+    Win32::Foundation::{HWND, RECT},
     core::{HSTRING, Interface, Result},
 };
 use windows_numerics::Vector2;
@@ -16,6 +16,7 @@ const SWAY: &str = "RotationAngleInDegrees";
 
 pub struct Background {
     _target: DesktopWindowTarget,
+    pub hwnd: HWND,
     moving: Vec<(SpriteVisual, &'static str)>,
     paused: bool,
 }
@@ -53,6 +54,7 @@ impl Background {
         to_back(hwnd)?;
         Ok(Self {
             _target: target,
+            hwnd,
             moving,
             paused: false,
         })

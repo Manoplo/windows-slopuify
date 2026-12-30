@@ -29,25 +29,60 @@ pub fn beside(screen: RECT, dock: &DockSpec, scale: f32) -> RECT {
     area
 }
 
+/// El mismo tema, con todo ya en su sitio.
+fn still(theme: &Theme) -> Theme {
+    let mut theme = theme.clone();
+    for piece in &mut theme.pieces {
+        match piece {
+            Piece::Dock(d) => d.enter = None,
+            Piece::Bar(b) => b.enter = None,
+            Piece::Card(c) => c.enter = None,
+        }
+    }
+    theme
+}
+
 impl Scene {
     pub fn new(ui: &mut Ui, screen: RECT, theme: &Theme) -> Result<Self> {
+        Self::build(ui, screen, theme, None)
+    }
+
+    /// Como `new`, pero sin entradas y con el fondo que ya había: para cambiar un ajuste
+    /// sin que parezca que se pone otro tema.
+    pub fn again(
+        ui: &mut Ui,
+        screen: RECT,
+        theme: &Theme,
+        kept: Option<Background>,
+    ) -> Result<Self> {
+        Self::build(ui, screen, &still(theme), kept)
+    }
+
+    pub fn take_background(&mut self) -> Option<Background> {
+        self.background.take()
+    }
+
+    fn build(ui: &mut Ui, screen: RECT, theme: &Theme, kept: Option<Background>) -> Result<Self> {
         ui.font = theme.font.clone();
         let ui = &*ui;
         let area = beside(screen, theme.dock(), ui.scale);
         let (mut bars, mut cards) = (Vec::new(), Vec::new());
         for piece in &theme.pieces {
             match piece {
-                Piece::Bar(b) => bars.push(Bar::new(ui, area, theme, b)?),
+                Piece::Bar(b) if b.visible => bars.push(Bar::new(ui, area, theme, b)?),
                 Piece::Card(c) => cards.push(Card::new(ui, screen, theme, c)?),
-                Piece::Dock(_) => {}
+                Piece::Bar(_) | Piece::Dock(_) => {}
             }
         }
         // Lo último que se manda al fondo queda más atrás: después de las tarjetas.
-        let background = theme
-            .background
-            .as_ref()
-            .map(|b| Background::new(ui, screen, b))
-            .transpose()?;
+        let background = match (kept, &theme.background) {
+            (Some(kept), _) => {
+                to_back(kept.hwnd)?;
+                Some(kept)
+            }
+            (None, Some(b)) => Some(Background::new(ui, screen, b)?),
+            (None, None) => None,
+        };
         Ok(Self {
             dock: Dock::new(ui, screen, theme)?,
             bars,

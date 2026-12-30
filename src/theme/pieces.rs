@@ -4,12 +4,12 @@
 //! del esquema que sale de estas `struct`.
 
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{Rgb, Rgba};
 
 /// Un borde de la pantalla.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum Side {
     Left,
@@ -148,6 +148,7 @@ pub enum Piece {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Dock {
+    /// El usuario puede cambiarlo en los ajustes.
     pub edge: Side,
     pub length: Length,
     #[schemars(range(min = 40, max = 160))]
@@ -159,6 +160,18 @@ pub struct Dock {
     pub surface: Surface,
     pub icons: Icons,
     pub start: Start,
+    /// Si se ve el botón de Inicio. Sin él, su sitio lo ocupa uno de apagado con el mismo
+    /// aspecto. El usuario puede cambiarlo en los ajustes.
+    #[serde(default = "yes")]
+    pub show_start: bool,
+    /// Un icono que abre el buscador de Windows, junto al de Inicio. El usuario puede
+    /// cambiarlo en los ajustes.
+    #[serde(default)]
+    pub search: bool,
+    /// Se esconde y vuelve al llevar el ratón a su borde. Escondido no reserva hueco: las
+    /// ventanas maximizadas lo ocupan. El usuario puede cambiarlo en los ajustes.
+    #[serde(default)]
+    pub auto_hide: bool,
     #[serde(default)]
     pub hover: Hover,
     /// Qué hace el icono al pulsarlo.
@@ -180,6 +193,10 @@ pub struct Dock {
     pub enter: Option<Enter>,
 }
 
+fn yes() -> bool {
+    true
+}
+
 fn speed() -> f32 {
     20.0
 }
@@ -196,6 +213,7 @@ pub enum Length {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Icons {
+    /// El usuario puede pedirlos más pequeños o más grandes en los ajustes.
     #[schemars(range(min = 20, max = 96))]
     pub size: f32,
     #[schemars(range(min = 0, max = 60))]
@@ -393,6 +411,9 @@ pub struct DockClock {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Bar {
     pub edge: BarEdge,
+    /// Con `false` empieza oculta, y el usuario puede sacarla en los ajustes.
+    #[serde(default = "yes")]
+    pub visible: bool,
     #[schemars(range(min = 24, max = 100))]
     pub height: f32,
     /// Distancia al borde de la pantalla.

@@ -9,6 +9,8 @@ pub mod card;
 pub mod dock;
 mod drop;
 pub mod facts;
+mod painter;
+mod power;
 pub mod scene;
 mod shelf;
 pub mod themes;
@@ -40,17 +42,12 @@ use windows::{
             WindowsAndMessaging::*,
         },
     },
-    core::{HSTRING, w},
+    core::{HSTRING, Owned, w},
 };
 
 /// `what`: un `theme.json`, su carpeta o el nombre de un tema incluido.
 pub fn main(what: &str) {
     if let Err(e) = run(what) {
-        // Antes que el mensaje: sin barra ni dock, el usuario no tendría nada.
-        if taskbar::hidden_by(std::process::id()) {
-            let _ = taskbar::restore();
-        }
-        let _ = put_back();
         complain(None, &e.to_string());
     }
 }
@@ -61,15 +58,20 @@ pub fn complain(owner: Option<HWND>, why: &str) {
         eprintln!("{why}");
         return;
     }
+    // Delante de todo: detrás de otra ventana, parecería que la app se ha colgado.
+    let how = MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST;
     // SAFETY: el texto vive hasta que termina la llamada.
-    unsafe { MessageBoxW(owner, &HSTRING::from(why), w!("Slopuify"), MB_ICONERROR) };
+    unsafe { MessageBoxW(owner, &HSTRING::from(why), w!("Slopuify"), how) };
 }
 
 fn run(what: &str) -> Result<(), Box<dyn Error>> {
     // SAFETY: arranque estándar, antes de crear ninguna ventana.
     let (_queue, _single) = unsafe {
         let single = CreateMutexW(None, true, w!("SlopuifyEscena"))?;
-        if GetLastError() == ERROR_ALREADY_EXISTS {
+        let taken = GetLastError() == ERROR_ALREADY_EXISTS;
+        // Se suelta al terminar `run`: un aviso en pantalla no impide abrir otra escena.
+        let single = Owned::new(single);
+        if taken {
             return Ok(());
         }
         let queue = start_thread()?;
@@ -77,14 +79,64 @@ fn run(what: &str) -> Result<(), Box<dyn Error>> {
         OleInitialize(None)?;
         (queue, single)
     };
-    let (mut screen, scale) = display();
-
     // Lo primero: con un tema mal escrito no se toca nada.
-    let mut current = Loaded::find(what)?;
+    let current = Loaded::find(what)?;
     // Lo de la última vez ya no vale, y el panel mira en cuanto existe la ventana.
     session::set_current_theme(None);
-    let mut ui = Ui::new(Compositor::new()?, scale)?;
     let control = create_window(Role::Control, RECT::default(), false)?;
+    session::set_busy(control, true);
+
+    // Los colores de Windows tardan un par de segundos: en otro hilo, para que la
+    // entrada no se congele.
+    let (orders, inbox) = mpsc::channel::<(usize, Loaded)>();
+    let window = control.0 as usize;
+    let painter = std::thread::spawn(move || {
+        painter::work(inbox, paint_windows, |order| {
+            // SAFETY: si la ventana ya no existe, el mensaje se pierde sin más.
+            let _ = unsafe {
+                PostMessageW(Some(HWND(window as _)), WM_THEMED, WPARAM(order), LPARAM(0))
+            };
+        });
+        put_back()
+    });
+
+    // Al volver, con o sin error, ya no hay encargos y el hilo restaura Windows.
+    let result = stage(control, current, orders);
+
+    titlebars::set_active(None);
+    destroy_windows();
+    // Antes que ningún mensaje: sin barra ni dock, el usuario no tendría nada.
+    let bar = if taskbar::hidden_by(std::process::id()) {
+        taskbar::restore()
+    } else {
+        Ok(())
+    };
+    // Windows avisa a todas las ventanas de que cambian los colores, y espera respuesta:
+    // hay que seguir atendiendo también a las nuestras.
+    while !painter.is_finished() {
+        pump();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let colors = painter
+        .join()
+        .map_err(|_| "no se pudo restaurar: ejecuta `slop restore`".to_string())
+        .flatten();
+    // SAFETY: ventana de este hilo.
+    let _ = unsafe { DestroyWindow(control) };
+    result?;
+    bar?;
+    colors?;
+    Ok(())
+}
+
+/// Monta la escena y la mantiene viva hasta que se pide salir.
+fn stage(
+    control: HWND,
+    mut current: Loaded,
+    orders: mpsc::Sender<(usize, Loaded)>,
+) -> Result<(), Box<dyn Error>> {
+    let (mut screen, scale) = display();
+    let mut ui = Ui::new(Compositor::new()?, scale)?;
     // Antes de la escena: mientras la barra reserve hueco, el dock no puede ocuparlo.
     if !offscreen() {
         taskbar::hide()?;
@@ -96,25 +148,9 @@ fn run(what: &str) -> Result<(), Box<dyn Error>> {
     facts.update();
     std::thread::sleep(Duration::from_millis(120));
 
-    // Los colores de Windows tardan un par de segundos: en otro hilo, para que la
-    // entrada no se congele. Los encargos se atienden de uno en uno.
-    let (orders, inbox) = mpsc::channel::<Loaded>();
-    let window = control.0 as usize;
-    let painter = std::thread::spawn(move || -> Result<(), String> {
-        while let Ok(mut order) = inbox.recv() {
-            // Si se ha cambiado varias veces de escena, solo importa la última.
-            std::thread::sleep(Duration::from_millis(250));
-            while let Ok(newer) = inbox.try_recv() {
-                order = newer;
-            }
-            paint_windows(&order)?;
-            // SAFETY: si la ventana ya no existe, el mensaje se pierde sin más.
-            let _ =
-                unsafe { PostMessageW(Some(HWND(window as _)), WM_THEMED, WPARAM(0), LPARAM(0)) };
-        }
-        put_back()
-    });
-    orders.send(current.clone())?;
+    // El número del último encargo: mientras no esté hecho, se está poniendo un tema.
+    let mut asked = 1;
+    orders.send((asked, current.clone()))?;
     let _watcher = titlebars::Watcher::start();
     // SAFETY: `on_front` tiene la firma esperada y se ejecuta en este hilo.
     unsafe {
@@ -136,14 +172,7 @@ fn run(what: &str) -> Result<(), Box<dyn Error>> {
     let mut peeking: Option<Instant> = None;
     let mut last = Instant::now();
     'main: loop {
-        // SAFETY: bucle de mensajes estándar.
-        unsafe {
-            let mut msg = MSG::default();
-            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-        }
+        pump();
         while let Some(event) = next_event() {
             let mut wake = false;
             match event {
@@ -272,6 +301,7 @@ fn run(what: &str) -> Result<(), Box<dyn Error>> {
                             continue;
                         }
                     };
+                    session::set_busy(control, true);
                     titlebars::set_active(None);
                     drop(scene);
                     destroy_windows();
@@ -289,11 +319,50 @@ fn run(what: &str) -> Result<(), Box<dyn Error>> {
                         }
                     };
                     session::set_current_theme(Some(&current.file));
-                    orders.send(current.clone())?;
+                    asked += 1;
+                    orders.send((asked, current.clone()))?;
                     push(Event::Second);
                     wake = true;
                 }
-                Event::Themed => titlebars::set_active(snapshot::active_title_bar()),
+                Event::Themed(order) => {
+                    // El de un tema que ya se ha cambiado no cuenta.
+                    if order == asked {
+                        titlebars::set_active(snapshot::active_title_bar());
+                        session::set_busy(control, false);
+                    }
+                }
+                Event::Settings => {
+                    // El tema pudo estropearse mientras tanto: entonces, todo sigue igual.
+                    let Ok(next) = Loaded::open(&current.file) else {
+                        continue;
+                    };
+                    let kept = scene.take_background();
+                    let old = retire_windows(kept.as_ref().map(|b| b.hwnd));
+                    let again = Scene::again(&mut ui, screen, &next.theme, kept);
+                    // La anterior se quita después: así no se ve el hueco.
+                    drop(scene);
+                    destroy(old);
+                    scene = match again {
+                        Ok(scene) => {
+                            current = next;
+                            scene
+                        }
+                        Err(e) => {
+                            destroy_windows();
+                            let scene = Scene::new(&mut ui, screen, &current.theme)?;
+                            complain(Some(control), &format!("ajustes: {e}"));
+                            scene
+                        }
+                    };
+                    scene.cover(&covering(screen));
+                    push(Event::Second);
+                    wake = true;
+                }
+                Event::Power => {
+                    power::menu(control);
+                    scene.pointer(None)?;
+                    wake = true;
+                }
                 Event::Quit => break 'main,
             }
             if wake && !moving {
@@ -314,16 +383,6 @@ fn run(what: &str) -> Result<(), Box<dyn Error>> {
         }
     }
 
-    titlebars::set_active(None);
-    drop(scene);
-    destroy_windows();
-    if !offscreen() {
-        taskbar::restore()?;
-    }
-    drop(orders); // sin más encargos, el hilo restaura Windows y termina
-    painter
-        .join()
-        .map_err(|_| "no se pudo restaurar: ejecuta `slop restore`")??;
     Ok(())
 }
 
@@ -341,7 +400,16 @@ fn put_back() -> Result<(), String> {
     if offscreen() || !snapshot::is_active() {
         return Ok(());
     }
-    snapshot::restore().map(|_| ())
+    // Con cambios muy seguidos, Windows aún puede estar con el anterior.
+    let mut result = snapshot::restore();
+    for _ in 0..2 {
+        if result.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        result = snapshot::restore();
+    }
+    result.map(|_| ())
 }
 
 /// La pantalla principal y su escala.
@@ -386,6 +454,24 @@ enum Choice {
     Launch(usize),
     Pin(usize),
     Unpin(usize),
+}
+
+/// Enseña un menú junto al ratón, espera y lo destruye. Devuelve lo elegido, o 0.
+///
+/// # Safety
+/// `menu` tiene que estar vivo; después ya no vale.
+unsafe fn popup(owner: HWND, menu: HMENU) -> usize {
+    // SAFETY: lo garantiza quien llama.
+    unsafe {
+        let mut at = POINT::default();
+        let _ = GetCursorPos(&mut at);
+        // Sin esto, el menú no se cierra al pulsar fuera.
+        let _ = SetForegroundWindow(owner);
+        let flags = TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_NONOTIFY;
+        let picked = TrackPopupMenu(menu, flags, at.x, at.y, None, owner, None).0 as usize;
+        let _ = DestroyMenu(menu);
+        picked
+    }
 }
 
 fn menu(owner: HWND, current: &Loaded, target: Option<&shelf::Target>) -> Choice {
@@ -461,14 +547,7 @@ fn menu(owner: HWND, current: &Loaded, target: Option<&shelf::Target>) -> Choice
         add(PANEL, "Abrir Slopuify");
         add(QUIT, "Salir y restaurar Windows");
 
-        let mut at = POINT::default();
-        let _ = GetCursorPos(&mut at);
-        // Sin esto, el menú no se cierra al pulsar fuera.
-        let _ = SetForegroundWindow(owner);
-        let flags = TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_NONOTIFY;
-        let picked = TrackPopupMenu(menu, flags, at.x, at.y, None, owner, None).0 as usize;
-        let _ = DestroyMenu(menu);
-        picked
+        popup(owner, menu)
     };
     match (picked, target) {
         (QUIT, _) => push(Event::Quit),
