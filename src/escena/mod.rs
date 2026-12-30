@@ -72,7 +72,8 @@ fn run(what: &str) -> Result<(), Box<dyn Error>> {
         let taken = GetLastError() == ERROR_ALREADY_EXISTS;
         // Se suelta al terminar `run`: un aviso en pantalla no impide abrir otra escena.
         let single = Owned::new(single);
-        if taken {
+        // La de prueba no toca Windows: puede convivir con la de verdad.
+        if taken && !offscreen() {
             return Ok(());
         }
         let queue = start_thread()?;

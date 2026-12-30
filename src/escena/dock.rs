@@ -507,7 +507,12 @@ impl Dock {
         let (size, hover) = (self.spec.icons.size, &self.spec.hover);
         for (i, item) in self.shelf.items.iter_mut().enumerate() {
             let near = cursor.map_or(0.0, |x| (-((x - centers[i]) / hover.reach).powi(2)).exp());
-            let over = (hovered == Some(i) && !dragging) || lured == Some(i);
+            // Con una app del dock encima, el letrero que toca es «Quitar».
+            let over = if dragging {
+                lured == Some(i) && hovered.is_none()
+            } else {
+                hovered == Some(i)
+            };
             let ink = match &self.spec.marker {
                 // La que se arrastra va sin marca.
                 Some(m) if !(dragging && hovered == Some(i)) => [
