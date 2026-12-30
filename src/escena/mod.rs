@@ -19,13 +19,14 @@ pub mod ui;
 
 use std::{
     error::Error,
+    path::Path,
     sync::mpsc,
     time::{Duration, Instant},
 };
 
 use facts::Facts;
 use scene::Scene;
-use slopuify::{desktop, session, snapshot, taskbar, titlebars};
+use slopuify::{desktop, session, snapshot, system::data_file, taskbar, titlebars};
 use themes::Loaded;
 use ui::*;
 use windows::{
@@ -49,20 +50,48 @@ use windows::{
 /// `what`: un `theme.json`, su carpeta o el nombre de un tema incluido.
 pub fn main(what: &str) {
     if let Err(e) = run(what) {
-        complain(None, &e.to_string());
+        complain(&e.to_string());
     }
 }
 
-/// Un aviso en pantalla; en las pruebas, por la salida de errores.
-pub fn complain(owner: Option<HWND>, why: &str) {
+/// Un aviso en pantalla; en las pruebas, por la salida de errores. Espera a que se cierre.
+pub fn complain(why: &str) {
     if offscreen() {
         eprintln!("{why}");
         return;
     }
-    // Delante de todo: detrás de otra ventana, parecería que la app se ha colgado.
-    let how = MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST;
+    let file = data_file("last-error.txt")
+        .ok()
+        .filter(|f| std::fs::write(f, why).is_ok());
+    let how = MB_ICONERROR | MB_SETFOREGROUND;
     // SAFETY: el texto vive hasta que termina la llamada.
-    unsafe { MessageBoxW(owner, &HSTRING::from(why), w!("Slopuify"), how) };
+    unsafe {
+        MessageBoxW(
+            None,
+            &HSTRING::from(brief(why, file.as_deref())),
+            w!("Slopuify"),
+            how,
+        )
+    };
+}
+
+/// Igual, pero sin esperar: con el aviso delante, el dock tiene que seguir funcionando.
+pub fn tell(why: String) {
+    std::thread::spawn(move || complain(&why));
+}
+
+/// Lo que cabe leer en un aviso, y dónde está el resto.
+fn brief(why: &str, file: Option<&Path>) -> String {
+    const MOST: usize = 6;
+    let lines: Vec<_> = why.lines().collect();
+    let mut text = lines[..lines.len().min(MOST)].join("\n");
+    if lines.len() > MOST {
+        text += &format!("\n… y {} líneas más", lines.len() - MOST);
+        if let Some(file) = file {
+            text += &format!(", en {}", file.display());
+        }
+    }
+    text
 }
 
 fn run(what: &str) -> Result<(), Box<dyn Error>> {
@@ -86,6 +115,7 @@ fn run(what: &str) -> Result<(), Box<dyn Error>> {
     // Lo de la última vez ya no vale, y el panel mira en cuanto existe la ventana.
     session::set_current_theme(None);
     let control = create_window(Role::Control, RECT::default(), false)?;
+    session::mark_build(control);
     session::set_busy(control, true);
 
     // Los colores de Windows tardan un par de segundos: en otro hilo, para que la
@@ -312,7 +342,7 @@ fn stage(
                     let next = match Loaded::open(&file) {
                         Ok(next) => next,
                         Err(why) => {
-                            complain(Some(control), &why);
+                            tell(why);
                             continue;
                         }
                     };
@@ -329,7 +359,7 @@ fn stage(
                         Err(e) => {
                             destroy_windows();
                             let scene = Scene::new(&mut ui, screen, &current.theme)?;
-                            complain(Some(control), &format!("{}: {e}", next.theme.name));
+                            tell(format!("{}: {e}", next.theme.name));
                             scene
                         }
                     };
@@ -365,7 +395,7 @@ fn stage(
                         Err(e) => {
                             destroy_windows();
                             let scene = Scene::new(&mut ui, screen, &current.theme)?;
-                            complain(Some(control), &format!("ajustes: {e}"));
+                            tell(format!("ajustes: {e}"));
                             scene
                         }
                     };
@@ -677,4 +707,18 @@ unsafe extern "system" fn on_front(
     _: u32,
 ) {
     push(Event::Foreground);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_warnings_are_cut() {
+        assert_eq!(brief("uno\ndos", None), "uno\ndos");
+        let long = ["fallo"; 40].join("\n");
+        let text = brief(&long, Some(Path::new("error.txt")));
+        assert_eq!(text.lines().count(), 7);
+        assert!(text.ends_with("34 líneas más, en error.txt"), "{text}");
+    }
 }

@@ -358,7 +358,7 @@ thread_local! {
 
 pub fn main() {
     if let Err(e) = run() {
-        complain(None, &format!("No se pudo abrir Slopuify: {e}"));
+        complain(&format!("No se pudo abrir Slopuify: {e}"));
     }
 }
 
@@ -366,6 +366,12 @@ fn run() -> Result<()> {
     // SAFETY: un hwnd caducado solo hace fallar las llamadas.
     unsafe {
         if !offscreen()
+            && let Ok(open) = FindWindowW(session::PANEL_CLASS, None)
+            && session::is_outdated(open)
+        {
+            // Es de otra versión: la releva esta.
+            let _ = PostMessageW(Some(open), WM_CLOSE, WPARAM(0), LPARAM(0));
+        } else if !offscreen()
             && let Ok(open) = FindWindowW(session::PANEL_CLASS, None)
         {
             if IsIconic(open).as_bool() {
@@ -455,6 +461,7 @@ fn create() -> Result<HWND> {
             Some(instance.into()),
             None,
         )?;
+        session::mark_build(hwnd);
         // La barra de título, del mismo color que la ventana: se ven como una pieza.
         let on = BOOL::from(true);
         let _ = DwmSetWindowAttribute(

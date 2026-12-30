@@ -6,7 +6,7 @@ use std::{
     os::windows::{ffi::OsStrExt, process::CommandExt},
     path::{Path, PathBuf},
     process::Command,
-    time::Duration,
+    time::{Duration, UNIX_EPOCH},
 };
 
 use windows::{
@@ -26,7 +26,8 @@ use crate::{desktop, snapshot, system::data_file, taskbar};
 const FLAG: &str = "--guardian";
 /// Ventana invisible de la app que recibe los avisos.
 pub const CLASS: PCWSTR = w!("SlopuifyEscena");
-pub const TITLE: PCWSTR = w!("Slopuify control");
+const TITLE: PCWSTR = w!("Slopuify control");
+const TEST_TITLE: PCWSTR = w!("Slopuify control de prueba");
 /// La ventana con los temas.
 pub const PANEL_CLASS: PCWSTR = w!("SlopuifyPanel");
 /// Marca de un `WM_COPYDATA` que lleva la ruta de un tema.
@@ -42,6 +43,8 @@ pub const WM_BIN: u32 = WM_APP + 6;
 /// Marca en la ventana de la escena mientras pone un tema. Si la escena muere, se va con
 /// ella: nadie se queda esperando.
 const BUSY: PCWSTR = w!("SlopuifyBusy");
+/// Marca con la versión del programa que abrió la ventana.
+const BUILD: PCWSTR = w!("SlopuifyBuild");
 /// Lo que se espera a que la escena salga por las buenas.
 const GOODBYE: Duration = Duration::from_secs(8);
 
@@ -105,9 +108,55 @@ fn kill(pid: u32) -> bool {
     wait(pid, 2000)
 }
 
+/// Las pruebas fuera de pantalla no se mezclan con la escena de verdad.
+pub fn title() -> PCWSTR {
+    match std::env::var_os("ESCENA_PRUEBA") {
+        Some(_) => TEST_TITLE,
+        None => TITLE,
+    }
+}
+
 fn app() -> Option<HWND> {
     // SAFETY: textos estáticos.
-    unsafe { FindWindowW(CLASS, TITLE) }.ok()
+    unsafe { FindWindowW(CLASS, title()) }.ok()
+}
+
+/// El `.exe` tal como está ahora en el disco: cambia al actualizarlo.
+fn build() -> Option<usize> {
+    let file = fs::metadata(std::env::current_exe().ok()?).ok()?;
+    let since = file.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    // Impar: la marca no puede ser cero.
+    Some((since.as_nanos() as usize ^ file.len() as usize) | 1)
+}
+
+/// Apunta en la ventana de qué versión es. Hay que llamarla nada más arrancar.
+pub fn mark_build(window: HWND) {
+    if let Some(build) = build() {
+        // SAFETY: la marca es un número; nadie la usa como puntero.
+        let _ = unsafe { SetPropW(window, BUILD, Some(HANDLE(build as _))) };
+    }
+}
+
+/// Si la abrió otra versión del programa. Las de antes de esta marca también cuentan.
+pub fn is_outdated(window: HWND) -> bool {
+    // SAFETY: consulta de solo lectura.
+    let mark = unsafe { GetPropW(window, BUILD) };
+    build().is_some_and(|now| now != mark.0 as usize)
+}
+
+/// Cierra una escena de otra versión: no entendería los temas de esta.
+fn retire_outdated() -> Result<(), String> {
+    if !app().is_some_and(is_outdated) {
+        return Ok(());
+    }
+    if !close_app() {
+        return Err("la versión anterior sigue abierta y no se cierra; reinicia la sesión".into());
+    }
+    // Si ha habido que terminarla, no le ha dado tiempo a dejarlo todo en su sitio.
+    if taskbar::is_pending() || snapshot::is_active() {
+        restore_windows()?;
+    }
+    Ok(())
 }
 
 /// Pide a la app que relea el dock. `false` si no está abierta.
@@ -126,6 +175,7 @@ pub fn bin_changed() {
 
 /// Pone un tema: en la escena abierta o, si no la hay, abriendo una.
 pub fn open_theme(file: &Path) -> Result<(), String> {
+    retire_outdated()?;
     let Some(window) = app() else {
         return Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
             .arg(file)

@@ -323,7 +323,7 @@ pub fn create_window(role: Role, r: RECT, topmost: bool) -> Result<HWND> {
             ex,
             class,
             if role == Role::Control {
-                session::TITLE
+                session::title()
             } else {
                 w!("Slopuify escena")
             },
