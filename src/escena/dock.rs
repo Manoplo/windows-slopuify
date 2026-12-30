@@ -6,8 +6,8 @@
 use std::time::{Duration, Instant};
 
 use slopuify::theme::{
-    Align, Click, Dock as Spec, DockClock, Label, Length, Rgba, Side, Start, StartIcon, StartMark,
-    TextStyle, Theme,
+    Align, Click, Dock as Spec, DockClock, Icons, Label, Length, Rgba, Side, Start, StartIcon,
+    StartMark, Surface, TextStyle, Theme,
 };
 use windows::{
     UI::Composition::{
@@ -165,6 +165,9 @@ pub struct Look {
     /// En una tinta; solo si el tema los imprime.
     printed: Option<Canvas>,
     color: Canvas,
+    plate: Option<Plate>,
+    /// Lo hundida que está la placa: 1 si es la app activa.
+    pressed: f32,
     mark: Option<(SpriteVisual, RectangleClip)>,
     label: Tag,
     size: f32,
@@ -178,7 +181,64 @@ pub struct Look {
     lure: f32,
 }
 
+/// La placa de un icono en sus dos estados, y lo que miden con su sombra respecto al icono.
+struct Plate {
+    raised: Canvas,
+    front: Option<(Canvas, f32)>,
+    grow: f32,
+}
+
+impl Plate {
+    fn new(ui: &Ui, theme: &Theme, icons: &Icons) -> Result<Option<Self>> {
+        let Some(spec) = &icons.plate else {
+            return Ok(None);
+        };
+        let side = icons.size + 2.0 * spec.grow;
+        let paint = |surface: &Surface| -> Result<(Canvas, f32)> {
+            let material = theme.material(surface);
+            let room = material.margin();
+            let all = ui.px(side + 2.0 * room);
+            let canvas = ui.canvas(all, all)?;
+            ui.draw(&canvas, |pen| {
+                let (at, side) = (room * ui.scale, side * ui.scale);
+                pen.surface(v2(at, at), v2(side, side), surface, material, None)
+            })?;
+            Ok((canvas, (side + 2.0 * room) / icons.size))
+        };
+        let (raised, grow) = paint(&spec.surface)?;
+        let front = spec.front.as_ref().map(paint).transpose()?;
+        Ok(Some(Self {
+            raised,
+            front,
+            grow,
+        }))
+    }
+
+    /// Centrada donde el icono, que mide `size`.
+    fn place(&self, axis: &Axis, u: f32, v: f32, size: f32, seen: f32, pressed: f32) -> Result<()> {
+        // Sin otra para la app activa, se queda la de siempre.
+        let pressed = if self.front.is_some() { pressed } else { 0.0 };
+        let raised = (&self.raised, self.grow, 1.0 - pressed);
+        let front = self.front.as_ref().map(|(c, grow)| (c, *grow, pressed));
+        for (canvas, grow, part) in [raised].into_iter().chain(front) {
+            let side = size * grow;
+            let visual = &canvas.visual;
+            visual.SetSize(v2(side, side))?;
+            visual.SetOffset(axis.at(u - side / 2.0, v - side / 2.0, side))?;
+            visual.SetOpacity(seen * part)?;
+        }
+        Ok(())
+    }
+
+    fn canvases(&self) -> impl Iterator<Item = &Canvas> {
+        [&self.raised]
+            .into_iter()
+            .chain(self.front.as_ref().map(|f| &f.0))
+    }
+}
+
 pub struct Dock {
+    theme: Theme,
     _target: DesktopWindowTarget,
     hwnd: HWND,
     input: HWND,
@@ -243,13 +303,13 @@ impl Dock {
         let mut fixed = Vec::new();
         for own in own_icons(&spec) {
             let app = App::own(own);
-            let look = Look::new(ui, &layers, &spec, axis, &app)?;
+            let look = Look::new(ui, &layers, theme, axis, &app)?;
             fixed.push((app, look));
         }
         let last = match spec.recycle_bin {
             true => {
                 let app = App::own(Own::Bin);
-                let look = Look::new(ui, &layers, &spec, axis, &app)?;
+                let look = Look::new(ui, &layers, theme, axis, &app)?;
                 Some((app, look))
             }
             false => None,
@@ -294,6 +354,7 @@ impl Dock {
         let spec_bin = spec.recycle_bin;
         drop::set_bin(None);
         let mut dock = Self {
+            theme: theme.clone(),
             _target: target,
             hwnd,
             input,
@@ -358,9 +419,9 @@ impl Dock {
     }
 
     pub fn sync(&mut self, ui: &Ui) -> Result<bool> {
-        let (layers, spec, axis) = (&self.layers, &self.spec, self.axis);
+        let (layers, theme, axis) = (&self.layers, &self.theme, self.axis);
         let changed = self.shelf.sync(
-            |app| Look::new(ui, layers, spec, axis, app),
+            |app| Look::new(ui, layers, theme, axis, app),
             |look| look.remove(layers),
         )?;
         if changed {
@@ -386,7 +447,7 @@ impl Dock {
             return Ok(false);
         };
         let app = App::own(Own::Bin);
-        let mut look = Look::new(ui, &self.layers, &self.spec, self.axis, &app)?;
+        let mut look = Look::new(ui, &self.layers, &self.theme, self.axis, &app)?;
         look.size = item.view.size;
         look.glow = item.view.glow;
         item.app = app;
@@ -496,8 +557,14 @@ impl Dock {
         let mut moving = self.shelf.tick(follow);
         if let Some(item) = self.shelf.just_lifted() {
             // Por encima de sus vecinas mientras se arrastra.
+            for canvas in item.view.plate.iter().flat_map(Plate::canvases) {
+                self.layers.Remove(&canvas.visual)?;
+                self.layers.InsertAtTop(&canvas.visual)?;
+            }
             self.layers.Remove(&item.view.color.visual)?;
             self.layers.InsertAtTop(&item.view.color.visual)?;
+            self.layers.Remove(&self.bin.canvas.visual)?;
+            self.layers.InsertAtTop(&self.bin.canvas.visual)?;
         }
         let hovered = self.shelf.hovered();
         let dragging = self.shelf.dragging();
@@ -525,8 +592,10 @@ impl Dock {
                 .fold(0.0f32, |longest, (_, long)| longest.max(long)),
                 _ => 0.0,
             };
+            let front = item.front as u8 as f32;
             let look = &mut item.view;
             for (value, target, small) in [
+                (&mut look.pressed, front, 0.005),
                 (&mut look.size, size * (1.0 + hover.grow * near), 0.05),
                 (&mut look.glow, over as u8 as f32, 0.005),
                 (&mut look.ink, ink, 0.1),
@@ -639,7 +708,18 @@ impl Dock {
             let leaving = held == Some((i, true));
             // Se hincha sin empujar a las demás.
             let size = size * (1.0 + 0.22 * look.lure);
-            let v = v - look.size * s * 0.11 * look.lure;
+            let mut v = v - look.size * s * 0.11 * look.lure;
+            if let Some(plate) = &look.plate {
+                // El icono crece dentro de su placa, que no cambia de tamaño.
+                let rest = (icons.size * s).min(size);
+                v -= (size - rest) / 2.0;
+                let seen = if lifted {
+                    1.0 - 0.45 * self.bin_glow
+                } else {
+                    1.0
+                };
+                plate.place(axis, u, v + size / 2.0, rest, seen, look.pressed)?;
+            }
             let at = axis.at(u - size / 2.0, v, size);
             if item.app.own == Some(Own::Bin) {
                 let half = (icons.size + icons.gap) * s / 2.0;
@@ -682,7 +762,8 @@ impl Dock {
                 outer + (l.gap - l.slide * (1.0 - look.glow)) * scale,
             )?;
             if leaving {
-                self.bin.place(axis, u, v + size + 10.0 * scale)?;
+                let plate = icons.plate.as_ref().map_or(0.0, |p| p.grow);
+                self.bin.place(axis, u, v + size + (10.0 + plate) * scale)?;
             }
         }
         // Al irse se queda donde estaba, encogiéndose.
@@ -748,7 +829,14 @@ impl Dock {
 }
 
 impl Look {
-    fn new(ui: &Ui, layers: &VisualCollection, spec: &Spec, axis: Axis, app: &App) -> Result<Self> {
+    fn new(
+        ui: &Ui,
+        layers: &VisualCollection,
+        theme: &Theme,
+        axis: Axis,
+        app: &App,
+    ) -> Result<Self> {
+        let spec = theme.dock();
         let icons = &spec.icons;
         // Se dibuja al tamaño máximo: ampliado se ve nítido.
         let big = ui.px(icons.size * (1.0 + spec.hover.grow));
@@ -772,9 +860,16 @@ impl Look {
             (None, None) => {}
         }
         let label = Tag::new(ui, &app.name, &spec.label, false)?;
-        // Debajo del dock: al deslizarse, sale de detrás.
-        layers.InsertAtBottom(&label.canvas.visual)?;
-        for canvas in printed.iter().chain([&color]) {
+        if spec.label.gap < spec.label.slide {
+            // Debajo del dock: al deslizarse, sale de detrás.
+            layers.InsertAtBottom(&label.canvas.visual)?;
+        } else {
+            // No llega a tocarlo: encima, que su sombra no la manche.
+            layers.InsertAtTop(&label.canvas.visual)?;
+        }
+        let plate = Plate::new(ui, theme, icons)?;
+        let plates = plate.iter().flat_map(Plate::canvases);
+        for canvas in plates.chain(&printed).chain([&color]) {
             layers.InsertAtTop(&canvas.visual)?;
         }
         let mark = match &spec.marker {
@@ -799,6 +894,8 @@ impl Look {
         Ok(Self {
             printed,
             color,
+            plate,
+            pressed: 0.0,
             mark,
             label,
             // Aparece creciendo.
@@ -813,7 +910,11 @@ impl Look {
 
     fn remove(self, layers: &VisualCollection) {
         // Si ya no está en el árbol, no hay nada que quitar.
-        for canvas in self.printed.iter().chain([&self.color, &self.label.canvas]) {
+        let plates = self.plate.iter().flat_map(Plate::canvases);
+        for canvas in plates
+            .chain(&self.printed)
+            .chain([&self.color, &self.label.canvas])
+        {
             let _ = layers.Remove(&canvas.visual);
         }
         if let Some((mark, _)) = &self.mark {

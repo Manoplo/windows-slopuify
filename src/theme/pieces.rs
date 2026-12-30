@@ -31,14 +31,31 @@ pub struct Material {
     pub edge: Option<Edge>,
     #[serde(default)]
     pub shadow: Option<Shadow>,
+    /// Segunda sombra, del color de la luz y hacia el lado contrario. Las dos juntas, con
+    /// un `fill` igual que el fondo, hacen que la superficie parezca salir de él.
+    #[serde(default)]
+    pub highlight: Option<Shadow>,
+    /// Hundida en vez de levantada: las sombras caen por dentro. Solo para lo que va
+    /// sobre otra pieza: los paneles de una tarjeta y las placas de los iconos.
+    #[serde(default)]
+    pub sunken: bool,
 }
 
 impl Material {
     /// Hueco alrededor de la superficie para que la sombra quepa entera.
     pub fn margin(&self) -> f32 {
-        self.shadow
-            .as_ref()
-            .map_or(0.0, |s| (s.blur + s.offset_y).ceil())
+        if self.sunken {
+            return 0.0;
+        }
+        self.shadows()
+            .map(|s| (s.blur + s.offset_x.abs().max(s.offset_y.abs())).ceil())
+            .fold(0.0, f32::max)
+    }
+}
+
+impl Material {
+    pub fn shadows(&self) -> impl Iterator<Item = &Shadow> {
+        self.shadow.iter().chain(&self.highlight)
     }
 }
 
@@ -67,8 +84,12 @@ pub struct Shadow {
     /// Difuminado.
     #[schemars(range(min = 0, max = 64))]
     pub blur: f32,
-    /// Desplazamiento hacia abajo.
-    #[schemars(range(min = 0, max = 32))]
+    /// Desplazamiento hacia la derecha; negativo, hacia la izquierda.
+    #[schemars(range(min = -32, max = 32))]
+    #[serde(default)]
+    pub offset_x: f32,
+    /// Desplazamiento hacia abajo; negativo, hacia arriba.
+    #[schemars(range(min = -32, max = 32))]
     pub offset_y: f32,
     pub color: Rgba,
 }
@@ -81,7 +102,7 @@ pub struct Surface {
     #[schemars(length(min = 1, max = 40))]
     pub material: String,
     /// Radio de las esquinas. Como mucho, la mitad del lado corto.
-    #[schemars(range(min = 0, max = 80))]
+    #[schemars(range(min = 0, max = 400))]
     #[serde(default)]
     pub radius: f32,
     /// Capa extra entre el fondo y el color, para que el texto se lea mejor.
@@ -232,6 +253,23 @@ pub struct Icons {
     /// Sin esto, siempre van a color.
     #[serde(default)]
     pub print: Option<Print>,
+    /// Una superficie detrás de cada icono.
+    #[serde(default)]
+    pub plate: Option<Plate>,
+}
+
+/// La placa sobre la que va cada icono del dock.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Plate {
+    /// Cuánto sobresale del icono por cada lado. Tiene que caber en el dock y no pasar de
+    /// la mitad de `gap`.
+    #[schemars(range(min = 0, max = 30))]
+    pub grow: f32,
+    pub surface: Surface,
+    /// La de la app activa, por ejemplo hundida. Por defecto, la misma.
+    #[serde(default)]
+    pub front: Option<Surface>,
 }
 
 fn icon_padding() -> f32 {
@@ -555,6 +593,25 @@ pub enum Element {
     Text(TextElement),
     Ring(Ring),
     Line(Line),
+    Panel(PanelElement),
+}
+
+/// Una superficie dentro de la tarjeta: un marco, un botón, el hueco de un medidor. Con
+/// `radius` igual a la mitad del lado es un círculo.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PanelElement {
+    /// Esquina superior izquierda.
+    #[schemars(range(min = 0, max = 2000))]
+    pub x: f32,
+    #[schemars(range(min = 0, max = 1400))]
+    pub y: f32,
+    #[schemars(range(min = 4, max = 2000))]
+    pub width: f32,
+    #[schemars(range(min = 4, max = 1400))]
+    pub height: f32,
+    /// Su material no puede llevar `blur`.
+    pub surface: Surface,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -635,6 +692,9 @@ pub struct Line {
     #[schemars(range(min = 1, max = 80))]
     #[serde(default)]
     pub track_thickness: Option<f32>,
+    /// Extremos redondos.
+    #[serde(default)]
+    pub round: bool,
 }
 
 // ---------------------------------------------------------------- fondo

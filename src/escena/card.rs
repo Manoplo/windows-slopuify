@@ -7,10 +7,13 @@ use windows::{
     core::{Interface, Result},
 };
 
+use windows_numerics::Vector2;
+
 use super::{facts::Facts, ui::*};
 
 pub struct Card {
     _target: DesktopWindowTarget,
+    theme: Theme,
     spec: Spec,
     canvas: Canvas,
     shown: String,
@@ -52,6 +55,7 @@ impl Card {
         to_back(hwnd)?;
         Ok(Self {
             _target: target,
+            theme: theme.clone(),
             spec: spec.clone(),
             canvas,
             shown: String::new(),
@@ -72,19 +76,22 @@ impl Card {
                 Element::Text(t) => facts.fill(&t.text) + "\n",
                 Element::Ring(r) => format!("{:.2}\n", facts.gauge(r.value)),
                 Element::Line(l) => format!("{:.3}\n", facts.gauge(l.value)),
+                Element::Panel(_) => "\n".into(),
             })
             .collect();
         if key == self.shown {
             return Ok(());
         }
-        ui.draw(&self.canvas, |pen| paint(pen, &self.spec, facts))?;
+        ui.draw(&self.canvas, |pen| {
+            paint(pen, &self.theme, &self.spec, facts)
+        })?;
         self.shown = key;
         Ok(())
     }
 }
 
 /// El contenido de la tarjeta, desde su esquina.
-pub fn paint(pen: &Pen, spec: &Spec, facts: &Facts) -> Result<()> {
+pub fn paint(pen: &Pen, theme: &Theme, spec: &Spec, facts: &Facts) -> Result<()> {
     for element in &spec.content {
         match element {
             Element::Text(t) => {
@@ -106,8 +113,20 @@ pub fn paint(pen: &Pen, spec: &Spec, facts: &Facts) -> Result<()> {
                     (w * part, l.thickness, l.color),
                 ] {
                     let thick = pen.px(thick).max(1.0);
-                    pen.rect(x, y - thick / 2.0, w, thick, color.into())?;
+                    // Con los extremos redondos, por poco que marque sigue siendo un punto.
+                    let (w, r) = if l.round {
+                        (w.max(thick), thick / 2.0)
+                    } else {
+                        (w, 0.0)
+                    };
+                    pen.round(x, y - thick / 2.0, w, thick, r, color.into())?;
                 }
+            }
+            Element::Panel(p) => {
+                let (at, size) = (v2(p.x, p.y), v2(p.width, p.height));
+                let px = |v: Vector2| v2(pen.px(v.x), pen.px(v.y));
+                let material = theme.material(&p.surface);
+                pen.surface(px(at), px(size), &p.surface, material, None)?;
             }
         }
     }

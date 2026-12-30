@@ -11,7 +11,7 @@ use std::{
 
 use slopuify::{
     desktop, session, snapshot, taskbar,
-    theme::{Align, Edge, Enter, Material, Rgb, Rgba, Side, Surface, TextStyle},
+    theme::{Align, Edge, Enter, Material, Rgb, Rgba, Shadow, Side, Surface, TextStyle},
 };
 
 use super::{apps::Pixels, drop};
@@ -795,7 +795,10 @@ impl Pen<'_> {
 
     /// Un rectángulo con los extremos redondos.
     pub fn pill(&self, at: Vector2, size: Vector2) -> Result<ID2D1Geometry> {
-        let radius = size.x.min(size.y) / 2.0;
+        self.rounded(at, size, size.x.min(size.y) / 2.0)
+    }
+
+    fn rounded(&self, at: Vector2, size: Vector2, radius: f32) -> Result<ID2D1Geometry> {
         let area = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
                 left: at.x,
@@ -891,7 +894,66 @@ impl Pen<'_> {
         unsafe { self.dc.DrawGeometry(shape, brush, thick, None) };
     }
 
-    /// Una superficie del tema, sin desenfocar lo de detrás: para miniaturas.
+    /// Solo la sombra de una forma, difuminada y en su sitio.
+    fn cast_shadow(&self, shape: &ID2D1Geometry, shadow: &Shadow) -> Result<()> {
+        let k = self.scale;
+        // La forma se graba aparte: el difuminado necesita una imagen entera. El compositor
+        // difumina con esta misma desviación.
+        let deviation = shadow.blur * k / 3.0;
+        // SAFETY: la grabación se cierra antes de usarla y todo sale del mismo dispositivo.
+        unsafe {
+            let side = self
+                .d2d
+                .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            let tape = side.CreateCommandList()?;
+            side.SetTarget(&tape);
+            side.BeginDraw();
+            let ink = side.CreateSolidColorBrush(&color_f(shadow.color.into()), None)?;
+            side.FillGeometry(shape, &ink, None);
+            side.EndDraw(None, None)?;
+            tape.Close()?;
+
+            let blur = self.dc.CreateEffect(&CLSID_D2D1GaussianBlur)?;
+            blur.SetInput(0, &tape, true);
+            blur.SetValue(
+                D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32,
+                D2D1_PROPERTY_TYPE_FLOAT,
+                &deviation.to_ne_bytes(),
+            )?;
+            self.dc.DrawImage(
+                &blur.GetOutput()?,
+                Some(&v2(shadow.offset_x * k, shadow.offset_y * k)),
+                None,
+                D2D1_INTERPOLATION_MODE_LINEAR,
+                D2D1_COMPOSITE_MODE_SOURCE_OVER,
+            );
+        }
+        Ok(())
+    }
+
+    /// Todo menos la forma: su sombra es la que cae dentro de un hueco.
+    fn around(&self, shape: &ID2D1Geometry, at: Vector2, size: Vector2) -> Result<ID2D1Geometry> {
+        let far = 200.0 * self.scale;
+        // SAFETY: los rectángulos y la lista viven durante las llamadas.
+        unsafe {
+            let factory = self.d2d.GetFactory()?;
+            let all: ID2D1Geometry = factory
+                .CreateRectangleGeometry(&D2D_RECT_F {
+                    left: at.x - far,
+                    top: at.y - far,
+                    right: at.x + size.x + far,
+                    bottom: at.y + size.y + far,
+                })?
+                .cast()?;
+            let both = [Some(all), Some(shape.clone())];
+            factory
+                .CreateGeometryGroup(D2D1_FILL_MODE_ALTERNATE, &both)?
+                .cast()
+        }
+    }
+
+    /// Una superficie del tema, en una textura: no desenfoca lo de detrás. Sobre cristal
+    /// no lleva sombra, que se vería a través.
     pub fn surface(
         &self,
         at: Vector2,
@@ -901,18 +963,31 @@ impl Pen<'_> {
         flush: Option<Side>,
     ) -> Result<()> {
         let (x, y, w, h) = (at.x, at.y, size.x, size.y);
-        let corners = [v2(x, y), v2(x + w, y), v2(x + w, y + h), v2(x, y + h)];
-        let shape = self.polygon(&corners, &[surface.radius; 4])?;
+        let radius = (surface.radius * self.scale).min(w.min(h) / 2.0);
+        let shape = self.rounded(at, size, radius)?;
+        if !material.sunken && !material.blur {
+            for shadow in material.shadows() {
+                self.cast_shadow(&shape, shadow)?;
+            }
+        }
         if let Some(shade) = surface.shade {
             self.fill(&shape, &self.ink(shade.into())?);
         }
         let tint =
             |top: Rgba, bottom: Rgba| self.gradient(at, v2(x, y + h), &[top.into(), bottom.into()]);
         self.fill(&shape, &tint(material.fill.top, material.fill.bottom)?);
+        if material.sunken {
+            let around = self.around(&shape, at, size)?;
+            self.clipped(&shape, || {
+                material
+                    .shadows()
+                    .try_for_each(|shadow| self.cast_shadow(&around, shadow))
+            })?;
+        }
         let Some(edge) = material.edge.as_ref().filter(|e| e.width > 0.0) else {
             return Ok(());
         };
-        let t = edge.width;
+        let t = edge.width * self.scale;
         let color = edge.top.into();
         match flush {
             None => self.outline(&shape, &tint(edge.top, edge.bottom)?, t),
@@ -1183,7 +1258,7 @@ pub struct Panel {
     sized: Vec<Visual>,
     clips: Vec<RectangleClip>,
     outline: Option<(CompositionRoundedRectangleGeometry, f32)>,
-    shadow: Option<(
+    shadows: Vec<(
         CompositionRoundedRectangleGeometry,
         CompositionVisualSurface,
     )>,
@@ -1209,13 +1284,13 @@ impl Panel {
             sized: Vec::new(),
             clips: Vec::new(),
             outline: None,
-            shadow: None,
+            shadows: Vec::new(),
             rim: None,
         };
         let radius = surface.radius * ui.scale;
         let r = v2(radius, radius);
 
-        if let Some(st) = &material.shadow {
+        for st in material.shadows() {
             let mask = c.CreateRoundedRectangleGeometry()?;
             mask.SetCornerRadius(r)?;
             let fill = c.CreateSpriteShapeWithGeometry(&mask)?;
@@ -1228,14 +1303,14 @@ impl Panel {
             source.SetSourceVisual(&shape)?;
             let shadow = c.CreateDropShadow()?;
             shadow.SetBlurRadius(st.blur * ui.scale)?;
-            shadow.SetOffset(v3(0.0, st.offset_y * ui.scale))?;
+            shadow.SetOffset(v3(st.offset_x * ui.scale, st.offset_y * ui.scale))?;
             shadow.SetColor(Color::from(st.color))?;
             shadow.SetMask(&c.CreateSurfaceBrushWithSurface(&source)?)?;
             let caster = c.CreateSpriteVisual()?;
             caster.SetShadow(&shadow)?;
             layers.InsertAtTop(&caster)?;
             panel.sized.push(caster.cast()?);
-            panel.shadow = Some((mask, source));
+            panel.shadows.push((mask, source));
         }
 
         let tint = |t: Rgba, b: Rgba| ui.gradient(t.into(), b.into());
@@ -1294,7 +1369,7 @@ impl Panel {
             clip.SetRight(w)?;
             clip.SetBottom(h)?;
         }
-        if let Some((mask, source)) = &self.shadow {
+        for (mask, source) in &self.shadows {
             mask.SetSize(v2(w, h))?;
             source.SetSourceSize(v2(w, h))?;
         }

@@ -167,6 +167,11 @@ fn resize(dock: &mut Dock, k: f32) {
     ] {
         *v *= k;
     }
+    if let Some(p) = &mut icons.plate {
+        p.grow *= k;
+        let surfaces = [Some(&mut p.surface), p.front.as_mut()];
+        surfaces.into_iter().flatten().for_each(|s| s.radius *= k);
+    }
     if let Some(m) = &mut dock.marker {
         m.inset *= k;
         for long in [&mut m.open, &mut m.front, &mut m.hover] {
@@ -246,7 +251,7 @@ mod tests {
 
     #[test]
     fn nothing_changed_means_the_theme_as_it_is() {
-        for name in ["clay", "fosforo", "glassmorphislop"] {
+        for name in ["claudeslop", "macslop", "neumoslop"] {
             let same = with(name, Settings::default());
             assert_eq!(format!("{same:?}"), format!("{:?}", theme(name)));
         }
@@ -258,7 +263,7 @@ mod tests {
             edge: Some(Side::Top),
             ..Default::default()
         };
-        let t = with("glassmorphislop", top.clone());
+        let t = with("macslop", top.clone());
         assert_eq!(t.dock().edge, Side::Top);
         assert!(
             t.pieces
@@ -268,7 +273,7 @@ mod tests {
 
         // Con barra arriba y abajo no hay adónde apartarla: el dock se queda donde estaba.
         let mut full = with(
-            "glassmorphislop",
+            "macslop",
             Settings {
                 edge: Some(Side::Left),
                 ..Default::default()
@@ -291,12 +296,12 @@ mod tests {
             });
             all.collect()
         };
-        let before = cards(&theme("glassmorphislop"));
+        let before = cards(&theme("macslop"));
         let right = Settings {
             edge: Some(Side::Right),
             ..Default::default()
         };
-        let after = cards(&with("glassmorphislop", right));
+        let after = cards(&with("macslop", right));
         // El dock ocupa 78 + 2 × 14, y quedan 16 de aire.
         for (b, a) in before.iter().zip(&after) {
             assert_eq!((a.0, a.1), (b.0 + 72.0, b.1));
@@ -305,7 +310,7 @@ mod tests {
 
     #[test]
     fn icons_still_fit_in_every_size() {
-        for name in ["clay", "fosforo", "glassmorphislop"] {
+        for name in ["claudeslop", "macslop", "neumoslop"] {
             for icons in [IconSize::Small, IconSize::Large] {
                 let t = with(
                     name,

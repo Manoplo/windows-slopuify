@@ -97,7 +97,7 @@ pub fn theme(
                     pen.surface(v2(x, y), size, s, theme.material(s), None)?;
                 }
                 pen.zoomed(v2(x, y), 1.0, &theme.font, |pen| {
-                    card::paint(pen, c, &props.facts)
+                    card::paint(pen, theme, c, &props.facts)
                 })?;
             }
         }
@@ -332,6 +332,14 @@ fn apps(pen: &Pen, screen: RECT, theme: &Theme, spec: &Dock, props: &Props) -> R
     for i in 0..count {
         let u = center + (i as f32 + 0.5 - count as f32 / 2.0) * pitch * zoom;
         let at = corner(u - side / 2.0, floor, side);
+        if let Some(plate) = &icons.plate {
+            let grow = plate.grow * zoom;
+            let front = plate.front.as_ref().filter(|_| i == own);
+            let surface = front.unwrap_or(&plate.surface);
+            let full = side + 2.0 * grow;
+            let at = v2(at.x - grow, at.y - grow);
+            pen.surface(at, v2(full, full), surface, theme.material(surface), None)?;
+        }
         if let Some(own) = mine.get(i) {
             dock::paint_own(pen, &spec.start, *own, at, side)?;
             continue;

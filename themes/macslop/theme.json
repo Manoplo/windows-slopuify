@@ -1,7 +1,7 @@
 {
   "$schema": "../theme.schema.json",
   "version": 2,
-  "name": "glassmorphislop",
+  "name": "Macslop",
   "wallpaper": "wallpaper.jpg",
   "windows": {
     "mode": "dark",

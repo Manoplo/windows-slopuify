@@ -56,24 +56,24 @@ const INCLUDED: [(&str, &[u8]); 6] = [
         include_bytes!("../../themes/theme.schema.json"),
     ),
     (
-        "clay/theme.json",
-        include_bytes!("../../themes/clay/theme.json"),
+        "claudeslop/theme.json",
+        include_bytes!("../../themes/claudeslop/theme.json"),
     ),
     (
-        "clay/wallpaper.png",
-        include_bytes!("../../themes/clay/wallpaper.png"),
+        "claudeslop/wallpaper.png",
+        include_bytes!("../../themes/claudeslop/wallpaper.png"),
     ),
     (
-        "fosforo/theme.json",
-        include_bytes!("../../themes/fosforo/theme.json"),
+        "macslop/theme.json",
+        include_bytes!("../../themes/macslop/theme.json"),
     ),
     (
-        "glassmorphislop/theme.json",
-        include_bytes!("../../themes/glassmorphislop/theme.json"),
+        "macslop/wallpaper.jpg",
+        include_bytes!("../../themes/macslop/wallpaper.jpg"),
     ),
     (
-        "glassmorphislop/wallpaper.jpg",
-        include_bytes!("../../themes/glassmorphislop/wallpaper.jpg"),
+        "neumoslop/theme.json",
+        include_bytes!("../../themes/neumoslop/theme.json"),
     ),
 ];
 

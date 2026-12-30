@@ -24,7 +24,7 @@ pub mod text;
 pub use pieces::*;
 
 pub const FORMAT_VERSION: u32 = 2;
-const DEFAULT_THEME: &str = include_str!("../themes/glassmorphislop/theme.json");
+const DEFAULT_THEME: &str = include_str!("../themes/macslop/theme.json");
 
 /// Mínimo de WCAG AA para texto normal.
 const MIN_CONTRAST: f32 = 4.5;
@@ -321,7 +321,7 @@ impl Theme {
             return Err(ThemeError(vec![format!(
                 "version: el formato 1 solo describía un dock y ya no se admite; usa \
                  {FORMAT_VERSION} y describe el escritorio en `materials` y `pieces` \
-                 (ejemplo: themes/clay/theme.json)"
+                 (ejemplo: themes/claudeslop/theme.json)"
             )]));
         }
         let mut errors = check::check(&schema(), &value);
@@ -378,6 +378,7 @@ impl Theme {
                 }
                 Piece::Bar(b) => {
                     self.check_surface(&b.surface, b.height, &at, &mut errors);
+                    self.check_raised(&b.surface, &at, &mut errors);
                     for (side, items) in [
                         ("left", &b.left),
                         ("center", &b.center),
@@ -394,12 +395,18 @@ impl Theme {
                 Piece::Card(c) => {
                     if let Some(s) = &c.surface {
                         self.check_surface(s, c.width.min(c.height), &at, &mut errors);
+                        self.check_raised(s, &at, &mut errors);
                     }
                     for (n, element) in c.content.iter().enumerate() {
                         if let Element::Text(t) = element
                             && let Some(why) = text::problem(&t.text)
                         {
                             errors.push(format!("{at}.content[{n}].text: {why}"));
+                        }
+                        if let Element::Panel(p) = element {
+                            let at = format!("{at}.content[{n}]");
+                            self.check_surface(&p.surface, p.width.min(p.height), &at, &mut errors);
+                            self.check_flat(&p.surface, &at, &mut errors);
                         }
                     }
                     None
@@ -467,8 +474,49 @@ impl Theme {
         }
     }
 
+    /// Lo que va suelto sobre el escritorio no tiene dónde hundirse.
+    fn check_raised(&self, s: &Surface, at: &str, errors: &mut Vec<String>) {
+        if self.materials.get(&s.material).is_some_and(|m| m.sunken) {
+            errors.push(format!(
+                "{at}.surface.material: {:?} es `sunken`, y eso solo vale para los \"panel\" de una tarjeta y las placas de los iconos",
+                s.material
+            ));
+        }
+    }
+
+    /// Lo que se pinta dentro de otra pieza no puede desenfocar lo de detrás.
+    fn check_flat(&self, s: &Surface, at: &str, errors: &mut Vec<String>) {
+        if self.materials.get(&s.material).is_some_and(|m| m.blur) {
+            errors.push(format!(
+                "{at}.surface.material: {:?} lleva `blur`, que aquí no se puede usar",
+                s.material
+            ));
+        }
+    }
+
     fn check_dock(&self, d: &Dock, at: &str, errors: &mut Vec<String>) {
         self.check_surface(&d.surface, d.thickness, at, errors);
+        self.check_raised(&d.surface, at, errors);
+        if let Some(p) = &d.icons.plate {
+            for (name, s) in [("surface", Some(&p.surface)), ("front", p.front.as_ref())] {
+                let Some(s) = s else { continue };
+                let at = format!("{at}.icons.plate.{name}");
+                self.check_surface(s, d.icons.size + 2.0 * p.grow, &at, errors);
+                self.check_flat(s, &at, errors);
+            }
+            let room = d
+                .icons
+                .inset
+                .min(d.thickness - d.icons.inset - d.icons.size)
+                .min(d.icons.gap / 2.0);
+            if p.grow > room {
+                errors.push(format!(
+                    "{at}.icons.plate.grow: {} no cabe alrededor del icono; máximo {}",
+                    p.grow,
+                    room.max(0.0)
+                ));
+            }
+        }
         if d.icons.inset + d.icons.size > d.thickness {
             errors.push(format!(
                 "{at}.icons: `inset` + `size` suman {}, más que `thickness` ({})",
@@ -640,6 +688,35 @@ mod tests {
         theme["pieces"].as_array_mut().unwrap().remove(0);
         let e = Theme::parse(&theme.to_string()).unwrap_err().0;
         assert!(e[0].contains("exactamente un"), "{e:?}");
+    }
+
+    #[test]
+    fn sunken_and_inner_surfaces_have_their_place() {
+        let hole = serde_json::json!({
+            "sunken": true,
+            "fill": { "top": "#E0E0E0FF", "bottom": "#E0E0E0FF" }
+        });
+        let hole = ("/materials/hole", hole);
+        let inner = |material: &str| {
+            let surface = serde_json::json!({ "material": material, "radius": 10 });
+            serde_json::json!({
+                "type": "panel", "x": 0, "y": 0, "width": 40, "height": 40, "surface": surface
+            })
+        };
+        with(&[hole.clone(), ("/pieces/2/content/-", inner("hole"))]).unwrap();
+        // Suelta en el escritorio, no hay dónde hundirla.
+        let e = problems(&[hole.clone(), ("/pieces/2/surface/material", "hole".into())]);
+        assert!(e[0].contains("sunken"), "{e:?}");
+        let e = problems(&[("/pieces/2/content/-", inner("glass"))]);
+        assert!(e[0].contains("blur"), "{e:?}");
+        // La placa tiene que caber entre dos iconos.
+        let plate = |grow: f32| {
+            let surface = serde_json::json!({ "material": "hole" });
+            serde_json::json!({ "grow": grow, "surface": surface })
+        };
+        with(&[hole.clone(), ("/pieces/0/icons/plate", plate(6.0))]).unwrap();
+        let e = problems(&[hole, ("/pieces/0/icons/plate", plate(9.0))]);
+        assert!(e[0].contains("máximo 6"), "{e:?}");
     }
 
     #[test]
