@@ -47,6 +47,9 @@ use windows::{
     core::{HSTRING, Owned, w},
 };
 
+/// Milisegundos entre miradas a lo que hay detrás del dock.
+const BEHIND_EVERY: u32 = 120;
+
 /// `what`: un `theme.json`, su carpeta o el nombre de un tema incluido.
 pub fn main(what: &str) {
     if let Err(e) = run(what) {
@@ -270,7 +273,16 @@ fn stage(
                             taskbar::conceal();
                         }
                     }
+                    push(Event::Behind);
                     if event == Event::Second {
+                        // SAFETY: ventana de este hilo.
+                        unsafe {
+                            if scene.minds_behind() {
+                                SetTimer(Some(control), BEHIND_TIMER, BEHIND_EVERY, None);
+                            } else {
+                                let _ = KillTimer(Some(control), BEHIND_TIMER);
+                            }
+                        }
                         facts.update();
                         scene.second(&ui, &facts)?;
                         wake = scene.watch_bin(&ui, false)?;
@@ -403,6 +415,7 @@ fn stage(
                     push(Event::Second);
                     wake = true;
                 }
+                Event::Behind => wake = scene.look_behind(),
                 Event::Bin => wake = scene.watch_bin(&ui, true)?,
                 Event::ToggleSearch => {
                     search.toggle();

@@ -121,6 +121,16 @@ impl Scene {
         self.dock.watch_bin(ui, now)
     }
 
+    /// Si hay que mirar de vez en cuando qué tiene detrás el dock.
+    pub fn minds_behind(&self) -> bool {
+        self.dock.glow_reach.is_some()
+    }
+
+    /// Mira si el dock tiene una ventana detrás. Devuelve si ha cambiado.
+    pub fn look_behind(&mut self) -> bool {
+        self.dock.look_behind()
+    }
+
     pub fn click(&mut self) {
         self.dock.click();
     }

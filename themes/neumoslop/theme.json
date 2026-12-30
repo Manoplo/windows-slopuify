@@ -12,12 +12,12 @@
   "materials": {
     "raised": {
       "fill": { "top": "#E3E3E3FF", "bottom": "#DDDDDDFF" },
-      "shadow": { "blur": 48, "offsetX": 18, "offsetY": 18, "color": "#B4B4B4FF" },
+      "shadow": { "blur": 48, "offsetX": 18, "offsetY": 18, "color": "#00000032" },
       "highlight": { "blur": 48, "offsetX": -18, "offsetY": -18, "color": "#FFFFFFFF" }
     },
     "button": {
       "fill": { "top": "#EAEAEAFF", "bottom": "#D8D8D8FF" },
-      "shadow": { "blur": 14, "offsetX": 5, "offsetY": 5, "color": "#B2B2B2FF" },
+      "shadow": { "blur": 14, "offsetX": 5, "offsetY": 5, "color": "#00000036" },
       "highlight": { "blur": 14, "offsetX": -5, "offsetY": -5, "color": "#FFFFFFFF" }
     },
     "well": {

@@ -477,6 +477,55 @@ pub fn open_windows() -> Vec<Window> {
     list
 }
 
+/// Si alguna ventana pisa esa zona. Se pregunta varias veces por segundo: lo que más
+/// descarta va primero, y no se abre ningún proceso.
+pub fn any_over(area: RECT) -> bool {
+    unsafe extern "system" fn each(hwnd: HWND, found: LPARAM) -> BOOL {
+        // Lo que se ve pero no se puede tocar son capas de otros programas, no ventanas.
+        let ghost = WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+        // SAFETY: `found` apunta a la pareja de abajo mientras dura EnumWindows.
+        unsafe {
+            let (area, over) = &mut *(found.0 as *mut (RECT, bool));
+            if !IsWindowVisible(hwnd).as_bool()
+                || IsIconic(hwnd).as_bool()
+                || GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & ghost.0 != 0
+                || GetWindowTextLengthW(hwnd) == 0
+            {
+                return true.into();
+            }
+            let r = frame(hwnd);
+            let apart = r.right <= area.left
+                || r.left >= area.right
+                || r.bottom <= area.top
+                || r.top >= area.bottom;
+            *over = !apart
+                && !cloaked(hwnd)
+                && !["Progman", "WorkerW", "SlopuifyEscena"].contains(&class(hwnd).as_str());
+            // Con una basta.
+            (!*over).into()
+        }
+    }
+    let mut found = (area, false);
+    // SAFETY: ver `each`. Parar antes de tiempo también cuenta como error.
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut found as isize)) };
+    found.1
+}
+
+/// Lo que se ve de una ventana: sin el marco invisible que Windows le deja alrededor.
+fn frame(hwnd: HWND) -> RECT {
+    use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+    let mut r = RECT::default();
+    // SAFETY: el puntero y el tamaño describen el mismo RECT.
+    unsafe {
+        let size = size_of::<RECT>() as u32;
+        let out = (&raw mut r).cast();
+        if DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, out, size).is_err() {
+            let _ = GetWindowRect(hwnd, &mut r);
+        }
+    }
+    r
+}
+
 pub fn class(hwnd: HWND) -> String {
     let mut b = [0u16; 128];
     // SAFETY: el búfer declara su tamaño.

@@ -53,6 +53,8 @@ const LINGER_FIRST: f32 = 2.2;
 const HIDE_SPEED: f32 = 13.0;
 /// Rapidez con la que aparece «Quitar».
 const TAG_SPEED: f32 = 14.0;
+/// Rapidez con la que se apaga la luz al ponerse una ventana detrás.
+const DIM_SPEED: f32 = 10.0;
 /// Cada cuánto se mira si la papelera se ha llenado o vaciado.
 const BIN_EVERY: Duration = Duration::from_secs(4);
 
@@ -268,6 +270,11 @@ pub struct Dock {
     /// Si la papelera se dibujó llena.
     bin_full: bool,
     bin_seen: Instant,
+    /// Hasta dónde llega su luz por fuera, si el tema se la da.
+    pub glow_reach: Option<f32>,
+    /// Tiene una ventana detrás, y cuánto se ha apagado ya la luz por ello.
+    covered: bool,
+    dim: f32,
 }
 
 impl Dock {
@@ -377,6 +384,13 @@ impl Dock {
             hold: false,
             bin_full: spec_bin && apps::bin_is_full(),
             bin_seen: Instant::now(),
+            // El difuminado se ve hasta dos tercios de lo que mide.
+            glow_reach: material
+                .highlight
+                .as_ref()
+                .map(|l| l.offset_x.abs().max(l.offset_y.abs()) + l.blur * 0.67),
+            covered: false,
+            dim: 0.0,
         };
         dock.sync(ui)?;
         dock.shelf.settle();
@@ -384,6 +398,10 @@ impl Dock {
             let size = dock.spec.icons.size;
             dock.shelf.items.iter_mut().for_each(|i| i.view.size = size);
         }
+        // Al cambiar un ajuste con una ventana detrás, que no dé un destello.
+        dock.look_behind();
+        dock.dim = dock.covered as u8 as f32;
+        dock.panel.dim(dock.dim)?;
         dock.layout()?;
         dock.place_input()?;
         dock.show(true);
@@ -453,6 +471,27 @@ impl Dock {
         item.app = app;
         std::mem::replace(&mut item.view, look).remove(&self.layers);
         Ok(true)
+    }
+
+    pub fn look_behind(&mut self) -> bool {
+        let Some(reach) = self.glow_reach else {
+            return false;
+        };
+        let (_, zoom) = self.frame();
+        let margin = self.spec.margin * self.scale;
+        let long = if self.full() {
+            self.axis.along - 2.0 * margin
+        } else {
+            let icons = &self.spec.icons;
+            (self.shelf.rest().1 - icons.gap + 2.0 * icons.padding) * self.scale * zoom
+        };
+        let (start, reach) = ((self.axis.along - long) / 2.0, reach * self.scale);
+        let area = self.axis.area(
+            (start - reach, start + long + reach),
+            (0.0, margin + self.thickness(zoom) + reach),
+        );
+        let covered = apps::any_over(area);
+        std::mem::replace(&mut self.covered, covered) != covered
     }
 
     pub fn hold(&mut self, on: bool) -> bool {
@@ -620,6 +659,15 @@ impl Dock {
             moving = true;
         } else {
             self.bin_glow = leaving;
+        }
+        let covered = self.covered as u8 as f32;
+        if self.dim != covered {
+            self.dim += (covered - self.dim) * (1.0 - (-dt * DIM_SPEED).exp());
+            if (covered - self.dim).abs() < 0.005 {
+                self.dim = covered;
+            }
+            self.panel.dim(self.dim)?;
+            moving |= self.dim != covered;
         }
         self.layout()?;
         Ok(self.hide(dt)? || moving)

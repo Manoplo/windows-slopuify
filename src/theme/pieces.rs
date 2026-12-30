@@ -29,10 +29,12 @@ pub struct Material {
     pub fill: Gradient,
     #[serde(default)]
     pub edge: Option<Edge>,
+    /// Mejor negra y semitransparente: un gris opaco brilla sobre una ventana oscura.
     #[serde(default)]
     pub shadow: Option<Shadow>,
     /// Segunda sombra, del color de la luz y hacia el lado contrario. Las dos juntas, con
-    /// un `fill` igual que el fondo, hacen que la superficie parezca salir de él.
+    /// un `fill` igual que el fondo, hacen que la superficie parezca salir de él. En el
+    /// dock se apaga sola mientras tiene una ventana detrás, donde parecería un halo.
     #[serde(default)]
     pub highlight: Option<Shadow>,
     /// Hundida en vez de levantada: las sombras caen por dentro. Solo para lo que va

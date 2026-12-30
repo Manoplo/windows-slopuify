@@ -119,6 +119,8 @@ pub enum Event {
     ToggleSearch,
     /// Mirar dónde está el buscador de Windows.
     Search,
+    /// Mirar si el dock tiene una ventana detrás.
+    Behind,
     /// Mirar cómo está la papelera.
     Bin,
     /// Enseñar las opciones de apagado.
@@ -189,6 +191,8 @@ pub enum Role {
 const DISPLAY_TIMER: usize = 2;
 /// Mientras el buscador de Windows está abierto.
 pub const SEARCH_TIMER: usize = 3;
+/// Mientras haya que saber si el dock tiene una ventana detrás.
+pub const BEHIND_TIMER: usize = 4;
 /// Aviso de Windows: el Explorador ha arrancado y hay una barra de tareas nueva.
 static SHELL_BACK: LazyLock<u32> =
     // SAFETY: texto estático.
@@ -432,6 +436,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 push(Event::Display);
             }
             WM_TIMER if wp.0 == SEARCH_TIMER => push(Event::Search),
+            WM_TIMER if wp.0 == BEHIND_TIMER => push(Event::Behind),
             WM_TIMER => push(Event::Second),
             session::WM_RELOAD => push(Event::Reload),
             // Llegan varios seguidos: se espera a que la pantalla se asiente.
@@ -1264,6 +1269,8 @@ pub struct Panel {
     )>,
     /// La línea de una pieza pegada a un borde, solo por el lado de dentro.
     rim: Option<(SpriteVisual, Side, f32)>,
+    /// La luz de fuera y el filo que la sustituye cuando no tiene dónde caer.
+    light: Option<(SpriteVisual, Option<ShapeVisual>)>,
 }
 
 impl Panel {
@@ -1286,6 +1293,7 @@ impl Panel {
             outline: None,
             shadows: Vec::new(),
             rim: None,
+            light: None,
         };
         let radius = surface.radius * ui.scale;
         let r = v2(radius, radius);
@@ -1310,6 +1318,8 @@ impl Panel {
             caster.SetShadow(&shadow)?;
             layers.InsertAtTop(&caster)?;
             panel.sized.push(caster.cast()?);
+            // La luz va detrás de la sombra: si la hay, es la última.
+            panel.light = material.highlight.as_ref().map(|_| (caster, None));
             panel.shadows.push((mask, source));
         }
 
@@ -1332,7 +1342,16 @@ impl Panel {
             panel.clips.push(clip);
         }
 
-        match (&material.edge, flush) {
+        // Sin borde propio, el filo hace de borde solo cuando la luz se apaga.
+        let filo = material.highlight.as_ref().map(|light| Edge {
+            width: 1.5,
+            top: light.color,
+            bottom: Rgba {
+                a: light.color.a / 2,
+                ..light.color
+            },
+        });
+        match (material.edge.as_ref().or(filo.as_ref()), flush) {
             (Some(edge), Some(side)) if edge.width > 0.0 => {
                 let thick = ui.px(edge.width).max(1.0);
                 let rim = ui.solid(thick, thick, edge.top.into())?;
@@ -1353,12 +1372,29 @@ impl Panel {
                 shape.Shapes()?.Append(&line)?;
                 layers.InsertAtTop(&shape)?;
                 panel.sized.push(shape.cast()?);
+                if material.edge.is_none()
+                    && let Some((_, filo)) = &mut panel.light
+                {
+                    shape.SetOpacity(0.0)?;
+                    *filo = Some(shape);
+                }
                 panel.outline = Some((outline, stroke));
             }
             _ => {}
         }
         panel.resize(w, h)?;
         Ok(panel)
+    }
+
+    /// Con una ventana detrás la luz de fuera parecería un halo: de 0, encendida, a 1.
+    pub fn dim(&self, part: f32) -> Result<()> {
+        if let Some((light, filo)) = &self.light {
+            light.SetOpacity(1.0 - part)?;
+            if let Some(filo) = filo {
+                filo.SetOpacity(part)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn resize(&self, w: f32, h: f32) -> Result<()> {
