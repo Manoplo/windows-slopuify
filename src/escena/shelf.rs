@@ -1,14 +1,14 @@
 //! La balda: qué apps hay, en qué orden y qué pasa al arrastrarlas. No sabe dibujar;
 //! cada escena pone el aspecto (`V`) y le dice dónde está el ratón.
 //!
-//! Orden: piezas fijas, apps del usuario y, al final, las abiertas que no ha anclado.
+//! Orden: piezas fijas, apps del usuario, las abiertas que no ha anclado y la papelera.
 
 use std::{cmp::Ordering, collections::HashSet};
 
 use slopuify::pins;
 use windows::{Win32::Foundation::HWND, core::Result};
 
-use super::apps::{self, App};
+use super::apps::{self, App, Own};
 
 /// Cuánto hay que mover el ratón para que un clic pase a ser un arrastre.
 const DRAG_FROM: f32 = 8.0;
@@ -33,6 +33,15 @@ enum Place {
     Fixed,
     Pinned,
     Running,
+    /// Fija también, pero al final.
+    Last,
+}
+
+impl Place {
+    /// Lo que no es una app: ni se arrastra ni se quita.
+    fn is_ours(self) -> bool {
+        matches!(self, Self::Fixed | Self::Last)
+    }
 }
 
 impl<V> Item<V> {
@@ -68,6 +77,8 @@ pub struct Shelf<V> {
     held: Option<usize>,
     lifted: bool,
     incoming: bool,
+    /// Lo que viene de fuera caería en la papelera.
+    to_bin: bool,
     /// Hueco tras la última app del usuario, de 0 a 1.
     tail: f32,
 }
@@ -87,9 +98,11 @@ pub trait Rack {
     fn release(&mut self) -> bool;
     fn cancel(&mut self);
     /// Algo de fuera se está arrastrando por encima.
-    fn incoming(&mut self, on: bool);
+    fn incoming(&mut self, on: bool, to_bin: bool);
     fn accept(&mut self, targets: Vec<String>);
     fn target(&self) -> Option<Target>;
+    /// El icono propio que se está señalando.
+    fn own(&self) -> Option<Own>;
     fn launch(&self, index: usize);
     fn pin(&mut self, index: usize);
     fn unpin(&mut self, index: usize);
@@ -98,11 +111,13 @@ pub trait Rack {
 }
 
 impl<V> Shelf<V> {
-    pub fn new(step: f32, separator: f32, fixed: Vec<(App, V)>) -> Self {
+    pub fn new(step: f32, separator: f32, fixed: Vec<(App, V)>, last: Option<(App, V)>) -> Self {
+        let place = |place| move |(app, view)| Item::new(app, view, place);
         Self {
             items: fixed
                 .into_iter()
-                .map(|(app, view)| Item::new(app, view, Place::Fixed))
+                .map(place(Place::Fixed))
+                .chain(last.map(place(Place::Last)))
                 .collect(),
             step,
             separator,
@@ -113,6 +128,7 @@ impl<V> Shelf<V> {
             held: None,
             lifted: false,
             incoming: false,
+            to_bin: false,
             tail: 0.0,
         }
     }
@@ -157,11 +173,11 @@ impl<V> Shelf<V> {
         self.arrange(|_| self.step)
     }
 
-    /// Índice de la primera app abierta sin anclar: ahí va el separador.
+    /// Dónde acaban las apps del usuario: ahí va el separador.
     pub fn first_running(&self) -> usize {
         self.items
             .iter()
-            .position(|i| i.place == Place::Running)
+            .position(|i| matches!(i.place, Place::Running | Place::Last))
             .unwrap_or(self.items.len())
     }
 
@@ -176,10 +192,7 @@ impl<V> Shelf<V> {
         };
         if self.held.is_none() && (now.0 - from.0).hypot(now.1 - from.1) > DRAG_FROM {
             // Lo que se agarra es lo que había al pulsar, no donde está ya el ratón.
-            if let Some(i) = self
-                .at(from.0)
-                .filter(|&i| self.items[i].place != Place::Fixed)
-            {
+            if let Some(i) = self.at(from.0).filter(|&i| !self.items[i].place.is_ours()) {
                 self.held = Some(i);
                 self.items[i].shift = 0.0;
                 // El hueco aparece ya abierto: el resto no debe dar un salto.
@@ -227,8 +240,27 @@ impl<V> Shelf<V> {
         Some((i, self.outside() && self.items[i].place == Place::Pinned))
     }
 
+    /// La papelera, si lo que se arrastra está encima.
+    pub fn over_bin(&self) -> Option<usize> {
+        let last = self.items.len().checked_sub(1)?;
+        if self.items[last].place != Place::Last {
+            return None;
+        }
+        let here = if self.held.is_some() {
+            let (x, away) = self.cursor?;
+            // Sin contar el hueco: al cerrarse mueve la papelera, y no debe escaparse.
+            let gap = self.tail + self.items.iter().map(|i| i.space).sum::<f32>();
+            let off = x - (self.rest().0[last] - gap * self.step / 2.0);
+            away.abs() <= REMOVE_FROM && off > -self.step * 0.4 && off < self.step
+        } else {
+            self.incoming && self.to_bin
+        };
+        here.then_some(last)
+    }
+
+    /// Soltarla ahí la quita del dock.
     fn outside(&self) -> bool {
-        self.cursor.is_none_or(|p| p.1.abs() > REMOVE_FROM)
+        self.over_bin().is_some() || self.cursor.is_none_or(|p| p.1.abs() > REMOVE_FROM)
     }
 
     /// Dónde caería lo que se arrastra: antes de la pieza con ese índice.
@@ -350,7 +382,8 @@ impl<V> Shelf<V> {
         let fixed = old.iter().take_while(|i| i.place == Place::Fixed).count();
         let rest = old.split_off(fixed);
         let mut next = old;
-        let mut old = rest;
+        let (last, mut old): (Vec<_>, Vec<_>) =
+            rest.into_iter().partition(|i| i.place == Place::Last);
         for pin in &self.pins {
             if let Some(i) = old.iter().position(|i| pins::same(&i.app.target, pin)) {
                 let mut item = old.remove(i);
@@ -410,6 +443,7 @@ impl<V> Shelf<V> {
             .into_iter()
             .partition(|i| i.place != Place::Running || i.open());
         self.items = keep;
+        self.items.extend(last);
         leave.into_iter().for_each(|i| gone(i.view));
         Ok(())
     }
@@ -489,8 +523,9 @@ impl<V> Rack for Shelf<V> {
         }
     }
 
-    fn incoming(&mut self, on: bool) {
+    fn incoming(&mut self, on: bool, to_bin: bool) {
         self.incoming = on;
+        self.to_bin = to_bin;
     }
 
     fn accept(&mut self, targets: Vec<String>) {
@@ -518,12 +553,16 @@ impl<V> Rack for Shelf<V> {
     fn target(&self) -> Option<Target> {
         let index = self.hovered()?;
         let item = &self.items[index];
-        (item.place != Place::Fixed).then(|| Target {
+        (!item.place.is_ours()).then(|| Target {
             index,
             name: item.app.name.clone(),
             pinned: item.place == Place::Pinned,
             windows: item.windows.iter().map(|w| (*w, apps::title(*w))).collect(),
         })
+    }
+
+    fn own(&self) -> Option<Own> {
+        self.items[self.hovered()?].app.own
     }
 
     fn launch(&self, index: usize) {
@@ -585,6 +624,7 @@ mod tests {
             held: None,
             lifted: false,
             incoming: false,
+            to_bin: false,
             tail: 0.0,
         }
     }
@@ -645,10 +685,38 @@ mod tests {
     #[test]
     fn outside_drops_land_where_the_gap_is() {
         let mut s = shelf();
-        s.incoming(true);
+        s.incoming(true, false);
         s.point(Some((s.rest().0[2] - 5.0, 0.0)));
         s.accept(vec!["n".into(), "m".into()]);
         assert_eq!(s.pins, ["a", "n", "m", "b", "c"]);
+    }
+
+    #[test]
+    fn the_bin_stays_last_and_is_nobodys_app() {
+        let mut s = shelf();
+        s.items.push(Item::new(app("papelera"), (), Place::Last));
+        // Ni se arrastra ni aparece en el menú de las apps.
+        assert!(!drag(&mut s, 5, (0.0, 200.0)));
+        s.point(Some((s.rest().0[5], 0.0)));
+        assert!(s.target().is_none());
+        // Una app soltada encima se quita del dock.
+        let bin = s.rest().0[5];
+        assert!(drag(&mut s, 3, (bin - 30.0, 0.0)));
+        assert_eq!(s.pins, ["a", "b"]);
+        s.pins.push("c".into());
+        s.items = [shelf().items, vec![s.items.pop().unwrap()]]
+            .into_iter()
+            .flatten()
+            .collect();
+        s.items.last_mut().unwrap().app.target = "papelera".into();
+        s.items.last_mut().unwrap().place = Place::Last;
+        // Lo que se cierra o se desancla no se le pone detrás.
+        s.unpin(1);
+        s.rebuild(&[], HWND::default(), &mut |_| Ok(()), &mut |()| {})
+            .unwrap();
+        assert_eq!(s.items.last().unwrap().app.target, "papelera");
+        // Sin apps abiertas, el hueco del final queda justo antes.
+        assert_eq!(s.first_running(), s.items.len() - 1);
     }
 
     #[test]

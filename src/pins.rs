@@ -130,11 +130,17 @@ pub fn program(item: &IShellItem2) -> String {
     text(item, &LINK_TARGET)
 }
 
+/// Lo que se está arrastrando.
+pub fn dragged(data: &IDataObject) -> Result<IShellItemArray> {
+    // SAFETY: `data` es válido mientras dura el arrastre.
+    unsafe { SHCreateShellItemArrayFromDataObject(data) }
+}
+
 /// Lo que se ha soltado sobre el dock, listo para guardar.
 pub fn from_drop(data: &IDataObject) -> Vec<String> {
     // SAFETY: `data` es válido mientras dura el arrastre.
     unsafe {
-        let Ok(items) = SHCreateShellItemArrayFromDataObject::<_, IShellItemArray>(data) else {
+        let Ok(items) = dragged(data) else {
             return Vec::new();
         };
         (0..items.GetCount().unwrap_or(0))
@@ -237,6 +243,27 @@ fn keep_copy(file: &str) -> Option<String> {
     Some(copy.to_string_lossy().into())
 }
 
+/// Nombre y destino de todo lo que se puede tener en el dock: primero lo que ya está, en
+/// su orden, y después las apps instaladas, por nombre.
+pub fn catalog(pins: &[String]) -> Vec<(String, String)> {
+    let mine = pins.iter().filter_map(|target| {
+        let name = name(&item(target).ok()?).ok()?;
+        Some((name, target.clone()))
+    });
+    let mut all: Vec<_> = mine.collect();
+    let mut rest: Vec<_> = installed()
+        .iter()
+        .filter_map(|i| Some((name(i).ok()?, target_of(i)?)))
+        .filter(|(_, target)| !pins.iter().any(|p| same(p, target)))
+        .collect();
+    rest.sort_by_cached_key(|(name, _)| name.to_lowercase());
+    all.extend(rest);
+    for (name, _) in &mut all {
+        name.truncate(name.trim_end_matches(".exe").len());
+    }
+    all
+}
+
 /// Todas las apps instaladas, las mismas que enseña el menú Inicio.
 fn installed() -> Vec<IShellItem2> {
     // SAFETY: el enumerador solo entrega elementos válidos.
@@ -298,7 +325,11 @@ fn text(item: &IShellItem2, key: &PROPERTYKEY) -> String {
     unsafe { item.GetString(key).map(|s| take(s)).unwrap_or_default() }
 }
 
-unsafe fn take(s: PWSTR) -> String {
+/// Copia una cadena que nos ha dado Windows, y la libera.
+///
+/// # Safety
+/// Tiene que ser nuestra y no usarse más.
+pub unsafe fn take(s: PWSTR) -> String {
     // SAFETY: quien llama nos cede la cadena; se copia y se libera.
     unsafe {
         let text = s.to_string().unwrap_or_default();

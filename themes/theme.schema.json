@@ -277,6 +277,11 @@
             "color": {
               "$ref": "#/$defs/Rgba"
             },
+            "round": {
+              "default": false,
+              "description": "Extremos redondos.",
+              "type": "boolean"
+            },
             "thickness": {
               "format": "float",
               "maximum": 80,
@@ -334,6 +339,54 @@
             "thickness",
             "color",
             "track"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Una superficie dentro de la tarjeta: un marco, un botón, el hueco de un medidor. Con\n`radius` igual a la mitad del lado es un círculo.",
+          "properties": {
+            "height": {
+              "format": "float",
+              "maximum": 1400,
+              "minimum": 4,
+              "type": "number"
+            },
+            "surface": {
+              "$ref": "#/$defs/Surface",
+              "description": "Su material no puede llevar `blur`."
+            },
+            "type": {
+              "const": "panel",
+              "type": "string"
+            },
+            "width": {
+              "format": "float",
+              "maximum": 2000,
+              "minimum": 4,
+              "type": "number"
+            },
+            "x": {
+              "description": "Esquina superior izquierda.",
+              "format": "float",
+              "maximum": 2000,
+              "minimum": 0,
+              "type": "number"
+            },
+            "y": {
+              "format": "float",
+              "maximum": 1400,
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "x",
+            "y",
+            "width",
+            "height",
+            "surface"
           ],
           "type": "object"
         }
@@ -461,6 +514,17 @@
           "maximum": 60,
           "minimum": 0,
           "type": "number"
+        },
+        "plate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Plate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Una superficie detrás de cada icono."
         },
         "print": {
           "anyOf": [
@@ -841,6 +905,17 @@
           "$ref": "#/$defs/Gradient",
           "description": "Color de la superficie. Sobre cristal, un velo: con alfa alto deja de parecerlo."
         },
+        "highlight": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Shadow"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Segunda sombra, del color de la luz y hacia el lado contrario. Las dos juntas, con\nun `fill` igual que el fondo, hacen que la superficie parezca salir de él. En el\ndock se apaga sola mientras tiene una ventana detrás, donde parecería un halo."
+        },
         "shadow": {
           "anyOf": [
             {
@@ -849,7 +924,13 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Mejor negra y semitransparente: un gris opaco brilla sobre una ventana oscura."
+        },
+        "sunken": {
+          "default": false,
+          "description": "Hundida en vez de levantada: las sombras caen por dentro. Solo para lo que va\nsobre otra pieza: los paneles de una tarjeta y las placas de los iconos.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -954,6 +1035,11 @@
                 }
               ],
               "description": "Marca de las apps abiertas. Sin ella no se distinguen."
+            },
+            "recycleBin": {
+              "default": false,
+              "description": "La papelera de reciclaje, al final. El usuario puede cambiarlo en los ajustes.",
+              "type": "boolean"
             },
             "search": {
               "default": false,
@@ -1186,6 +1272,38 @@
         }
       ]
     },
+    "Plate": {
+      "additionalProperties": false,
+      "description": "La placa sobre la que va cada icono del dock.",
+      "properties": {
+        "front": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Surface"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "La de la app activa, por ejemplo hundida. Por defecto, la misma."
+        },
+        "grow": {
+          "description": "Cuánto sobresale del icono por cada lado. Tiene que caber en el dock y no pasar de\nla mitad de `gap`.",
+          "format": "float",
+          "maximum": 30,
+          "minimum": 0,
+          "type": "number"
+        },
+        "surface": {
+          "$ref": "#/$defs/Surface"
+        }
+      },
+      "required": [
+        "grow",
+        "surface"
+      ],
+      "type": "object"
+    },
     "Print": {
       "additionalProperties": false,
       "properties": {
@@ -1262,11 +1380,19 @@
         "color": {
           "$ref": "#/$defs/Rgba"
         },
-        "offsetY": {
-          "description": "Desplazamiento hacia abajo.",
+        "offsetX": {
+          "default": 0.0,
+          "description": "Desplazamiento hacia la derecha; negativo, hacia la izquierda.",
           "format": "float",
           "maximum": 32,
-          "minimum": 0,
+          "minimum": -32,
+          "type": "number"
+        },
+        "offsetY": {
+          "description": "Desplazamiento hacia abajo; negativo, hacia arriba.",
+          "format": "float",
+          "maximum": 32,
+          "minimum": -32,
           "type": "number"
         }
       },
@@ -1368,7 +1494,7 @@
           "default": 0.0,
           "description": "Radio de las esquinas. Como mucho, la mitad del lado corto.",
           "format": "float",
-          "maximum": 80,
+          "maximum": 400,
           "minimum": 0,
           "type": "number"
         },
@@ -1502,6 +1628,11 @@
         }
       ],
       "description": "Sin esta parte se ve el `wallpaper`."
+    },
+    "desktopIcons": {
+      "default": false,
+      "description": "Si se ven los iconos que el usuario tiene en su escritorio de Windows, por encima\ndel fondo y por debajo de las piezas. El usuario puede cambiarlo en los ajustes.",
+      "type": "boolean"
     },
     "font": {
       "default": "Segoe UI Variable Display",

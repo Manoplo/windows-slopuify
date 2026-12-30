@@ -12,19 +12,21 @@ pub mod facts;
 mod painter;
 mod power;
 pub mod scene;
+mod search;
 mod shelf;
 pub mod themes;
 pub mod ui;
 
 use std::{
     error::Error,
+    path::Path,
     sync::mpsc,
     time::{Duration, Instant},
 };
 
 use facts::Facts;
 use scene::Scene;
-use slopuify::{session, snapshot, taskbar, titlebars};
+use slopuify::{desktop, session, snapshot, system::data_file, taskbar, titlebars};
 use themes::Loaded;
 use ui::*;
 use windows::{
@@ -45,23 +47,54 @@ use windows::{
     core::{HSTRING, Owned, w},
 };
 
+/// Milisegundos entre miradas a lo que hay detrás del dock.
+const BEHIND_EVERY: u32 = 120;
+
 /// `what`: un `theme.json`, su carpeta o el nombre de un tema incluido.
 pub fn main(what: &str) {
     if let Err(e) = run(what) {
-        complain(None, &e.to_string());
+        complain(&e.to_string());
     }
 }
 
-/// Un aviso en pantalla; en las pruebas, por la salida de errores.
-pub fn complain(owner: Option<HWND>, why: &str) {
+/// Un aviso en pantalla; en las pruebas, por la salida de errores. Espera a que se cierre.
+pub fn complain(why: &str) {
     if offscreen() {
         eprintln!("{why}");
         return;
     }
-    // Delante de todo: detrás de otra ventana, parecería que la app se ha colgado.
-    let how = MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST;
+    let file = data_file("last-error.txt")
+        .ok()
+        .filter(|f| std::fs::write(f, why).is_ok());
+    let how = MB_ICONERROR | MB_SETFOREGROUND;
     // SAFETY: el texto vive hasta que termina la llamada.
-    unsafe { MessageBoxW(owner, &HSTRING::from(why), w!("Slopuify"), how) };
+    unsafe {
+        MessageBoxW(
+            None,
+            &HSTRING::from(brief(why, file.as_deref())),
+            w!("Slopuify"),
+            how,
+        )
+    };
+}
+
+/// Igual, pero sin esperar: con el aviso delante, el dock tiene que seguir funcionando.
+pub fn tell(why: String) {
+    std::thread::spawn(move || complain(&why));
+}
+
+/// Lo que cabe leer en un aviso, y dónde está el resto.
+fn brief(why: &str, file: Option<&Path>) -> String {
+    const MOST: usize = 6;
+    let lines: Vec<_> = why.lines().collect();
+    let mut text = lines[..lines.len().min(MOST)].join("\n");
+    if lines.len() > MOST {
+        text += &format!("\n… y {} líneas más", lines.len() - MOST);
+        if let Some(file) = file {
+            text += &format!(", en {}", file.display());
+        }
+    }
+    text
 }
 
 fn run(what: &str) -> Result<(), Box<dyn Error>> {
@@ -71,7 +104,8 @@ fn run(what: &str) -> Result<(), Box<dyn Error>> {
         let taken = GetLastError() == ERROR_ALREADY_EXISTS;
         // Se suelta al terminar `run`: un aviso en pantalla no impide abrir otra escena.
         let single = Owned::new(single);
-        if taken {
+        // La de prueba no toca Windows: puede convivir con la de verdad.
+        if taken && !offscreen() {
             return Ok(());
         }
         let queue = start_thread()?;
@@ -84,6 +118,7 @@ fn run(what: &str) -> Result<(), Box<dyn Error>> {
     // Lo de la última vez ya no vale, y el panel mira en cuanto existe la ventana.
     session::set_current_theme(None);
     let control = create_window(Role::Control, RECT::default(), false)?;
+    session::mark_build(control);
     session::set_busy(control, true);
 
     // Los colores de Windows tardan un par de segundos: en otro hilo, para que la
@@ -105,6 +140,9 @@ fn run(what: &str) -> Result<(), Box<dyn Error>> {
 
     titlebars::set_active(None);
     destroy_windows();
+    if !offscreen() {
+        desktop::show_icons(true);
+    }
     // Antes que ningún mensaje: sin barra ni dock, el usuario no tendría nada.
     let bar = if taskbar::hidden_by(std::process::id()) {
         taskbar::restore()
@@ -170,6 +208,7 @@ fn stage(
     // Las piezas nacen a medio colocar: el primer fotograma ya las mueve.
     let mut moving = true;
     let mut peeking: Option<Instant> = None;
+    let mut search = search::Search::default();
     let mut last = Instant::now();
     'main: loop {
         pump();
@@ -187,6 +226,7 @@ fn stage(
                 Event::DockPress(x, y) => {
                     scene.pointer(Some((x, y)))?;
                     scene.rack().press();
+                    search.press();
                 }
                 Event::DockRelease(x, y) => {
                     scene.pointer(Some((x, y)))?;
@@ -204,13 +244,13 @@ fn stage(
                 Event::Tap(x, y) => {
                     scene.tap(x, y);
                 }
-                Event::DragOver(x, y) => {
-                    scene.rack().incoming(true);
+                Event::DragOver(x, y, bin) => {
+                    scene.rack().incoming(true, bin);
                     scene.pointer(Some((x, y)))?;
                     wake = true;
                 }
                 Event::DragLeave => {
-                    scene.rack().incoming(false);
+                    scene.rack().incoming(false, false);
                     scene.pointer(None)?;
                     wake = true;
                 }
@@ -233,14 +273,27 @@ fn stage(
                             taskbar::conceal();
                         }
                     }
+                    push(Event::Behind);
                     if event == Event::Second {
+                        // SAFETY: ventana de este hilo.
+                        unsafe {
+                            if scene.minds_behind() {
+                                SetTimer(Some(control), BEHIND_TIMER, BEHIND_EVERY, None);
+                            } else {
+                                let _ = KillTimer(Some(control), BEHIND_TIMER);
+                            }
+                        }
                         facts.update();
                         scene.second(&ui, &facts)?;
+                        wake = scene.watch_bin(&ui, false)?;
                     } else {
                         facts.update_app();
                         scene.front(&ui, &facts)?;
+                        if search.is_open() {
+                            push(Event::Search);
+                        }
                     }
-                    wake = scene.sync(&ui)?;
+                    wake |= scene.sync(&ui)?;
                     // Con la barra original a la vista, el dock le deja sitio.
                     scene.cover(&match peeking {
                         Some(_) => Cover::Fullscreen,
@@ -250,16 +303,20 @@ fn stage(
                 Event::Menu => {
                     // El menú se queda esperando; los avisos se atienden al cerrarlo.
                     let target = scene.rack().target();
-                    match menu(control, &current, target.as_ref()) {
-                        Choice::Peek => {
-                            peeking = Some(Instant::now());
-                            scene.cover(&Cover::Fullscreen);
-                            taskbar::peek();
+                    if scene.rack().own() == Some(apps::Own::Bin) {
+                        bin_menu(control);
+                    } else {
+                        match menu(control, &current, target.as_ref()) {
+                            Choice::Peek => {
+                                peeking = Some(Instant::now());
+                                scene.cover(&Cover::Fullscreen);
+                                taskbar::peek();
+                            }
+                            Choice::Launch(i) => scene.rack().launch(i),
+                            Choice::Pin(i) => scene.rack().pin(i),
+                            Choice::Unpin(i) => scene.rack().unpin(i),
+                            Choice::Nothing => {}
                         }
-                        Choice::Launch(i) => scene.rack().launch(i),
-                        Choice::Pin(i) => scene.rack().pin(i),
-                        Choice::Unpin(i) => scene.rack().unpin(i),
-                        Choice::Nothing => {}
                     }
                     scene.pointer(None)?;
                     scene.sync(&ui)?;
@@ -297,7 +354,7 @@ fn stage(
                     let next = match Loaded::open(&file) {
                         Ok(next) => next,
                         Err(why) => {
-                            complain(Some(control), &why);
+                            tell(why);
                             continue;
                         }
                     };
@@ -314,7 +371,7 @@ fn stage(
                         Err(e) => {
                             destroy_windows();
                             let scene = Scene::new(&mut ui, screen, &current.theme)?;
-                            complain(Some(control), &format!("{}: {e}", next.theme.name));
+                            tell(format!("{}: {e}", next.theme.name));
                             scene
                         }
                     };
@@ -350,13 +407,32 @@ fn stage(
                         Err(e) => {
                             destroy_windows();
                             let scene = Scene::new(&mut ui, screen, &current.theme)?;
-                            complain(Some(control), &format!("ajustes: {e}"));
+                            tell(format!("ajustes: {e}"));
                             scene
                         }
                     };
                     scene.cover(&covering(screen));
                     push(Event::Second);
                     wake = true;
+                }
+                Event::Behind => wake = scene.look_behind(),
+                Event::Bin => wake = scene.watch_bin(&ui, true)?,
+                Event::ToggleSearch => {
+                    search.toggle();
+                    push(Event::Search);
+                }
+                Event::Search => {
+                    // Windows lo recoloca al abrirlo: se le sigue hasta que se cierra.
+                    let pending = search.tend(scene.search_spot());
+                    wake = scene.hold(search.is_open());
+                    // SAFETY: ventana de este hilo.
+                    unsafe {
+                        if pending {
+                            SetTimer(Some(control), SEARCH_TIMER, 30, None);
+                        } else {
+                            let _ = KillTimer(Some(control), SEARCH_TIMER);
+                        }
+                    }
                 }
                 Event::Power => {
                     power::menu(control);
@@ -471,6 +547,26 @@ unsafe fn popup(owner: HWND, menu: HMENU) -> usize {
         let picked = TrackPopupMenu(menu, flags, at.x, at.y, None, owner, None).0 as usize;
         let _ = DestroyMenu(menu);
         picked
+    }
+}
+
+fn bin_menu(owner: HWND) {
+    // SAFETY: `popup` destruye el menú; los textos son estáticos.
+    let picked = unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return };
+        let _ = AppendMenuW(menu, MF_STRING, 1, w!("Abrir la papelera"));
+        let empty = if apps::bin_is_full() {
+            MF_STRING
+        } else {
+            MF_GRAYED
+        };
+        let _ = AppendMenuW(menu, empty, 2, w!("Vaciar la papelera…"));
+        popup(owner, menu)
+    };
+    match picked {
+        1 => apps::open_bin(),
+        2 => apps::empty_bin(),
+        _ => {}
     }
 }
 
@@ -624,4 +720,18 @@ unsafe extern "system" fn on_front(
     _: u32,
 ) {
     push(Event::Foreground);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_warnings_are_cut() {
+        assert_eq!(brief("uno\ndos", None), "uno\ndos");
+        let long = ["fallo"; 40].join("\n");
+        let text = brief(&long, Some(Path::new("error.txt")));
+        assert_eq!(text.lines().count(), 7);
+        assert!(text.ends_with("34 líneas más, en error.txt"), "{text}");
+    }
 }

@@ -18,7 +18,7 @@ use windows::{
     core::{HSTRING, Result},
 };
 
-use super::{complain, popup, ui::offscreen};
+use super::{popup, tell, ui::offscreen};
 
 #[derive(Clone, Copy, Debug)]
 enum Action {
@@ -60,7 +60,7 @@ pub fn menu(owner: HWND) {
         return;
     }
     if let Err(e) = run(*action) {
-        complain(Some(owner), &format!("{name}: {e}"));
+        tell(format!("{name}: {e}"));
     }
 }
 

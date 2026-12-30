@@ -10,8 +10,8 @@ use std::{
 };
 
 use slopuify::{
-    session, snapshot, taskbar,
-    theme::{Align, Edge, Enter, Material, Rgb, Rgba, Side, Surface, TextStyle},
+    desktop, session, snapshot, taskbar,
+    theme::{Align, Edge, Enter, Material, Rgb, Rgba, Shadow, Side, Surface, TextStyle},
 };
 
 use super::{apps::Pixels, drop};
@@ -95,7 +95,8 @@ pub enum Event {
     DockCancel,
     /// Clic en una zona que no es la balda.
     Tap(f32, f32),
-    DragOver(f32, f32),
+    /// Si caería en la papelera, en vez de anclarse.
+    DragOver(f32, f32, bool),
     DragLeave,
     Dropped,
     /// La lista de apps ha cambiado desde fuera.
@@ -114,6 +115,14 @@ pub enum Event {
     Themed(usize),
     /// Han cambiado los ajustes del tema puesto.
     Settings,
+    /// Clic en la lupa del dock.
+    ToggleSearch,
+    /// Mirar dónde está el buscador de Windows.
+    Search,
+    /// Mirar si el dock tiene una ventana detrás.
+    Behind,
+    /// Mirar cómo está la papelera.
+    Bin,
     /// Enseñar las opciones de apagado.
     Power,
     Quit,
@@ -180,6 +189,10 @@ pub enum Role {
 }
 
 const DISPLAY_TIMER: usize = 2;
+/// Mientras el buscador de Windows está abierto.
+pub const SEARCH_TIMER: usize = 3;
+/// Mientras haya que saber si el dock tiene una ventana detrás.
+pub const BEHIND_TIMER: usize = 4;
 /// Aviso de Windows: el Explorador ha arrancado y hay una barra de tareas nueva.
 static SHELL_BACK: LazyLock<u32> =
     // SAFETY: texto estático.
@@ -314,7 +327,7 @@ pub fn create_window(role: Role, r: RECT, topmost: bool) -> Result<HWND> {
             ex,
             class,
             if role == Role::Control {
-                session::TITLE
+                session::title()
             } else {
                 w!("Slopuify escena")
             },
@@ -409,6 +422,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             // Windows se apaga y no espera al bucle principal: se restaura aquí mismo.
             WM_ENDSESSION if role == Role::Control as isize && wp.0 != 0 => {
                 if !offscreen() {
+                    desktop::show_icons(true);
                     let _ = taskbar::restore();
                     if snapshot::is_active() {
                         let _ = snapshot::restore();
@@ -421,6 +435,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 let _ = KillTimer(Some(hwnd), DISPLAY_TIMER);
                 push(Event::Display);
             }
+            WM_TIMER if wp.0 == SEARCH_TIMER => push(Event::Search),
+            WM_TIMER if wp.0 == BEHIND_TIMER => push(Event::Behind),
             WM_TIMER => push(Event::Second),
             session::WM_RELOAD => push(Event::Reload),
             // Llegan varios seguidos: se espera a que la pantalla se asiente.
@@ -430,6 +446,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             _ if msg == *SHELL_BACK && role == Role::Control as isize => push(Event::ShellBack),
             WM_THEMED => push(Event::Themed(wp.0)),
             session::WM_SETTINGS => push(Event::Settings),
+            session::WM_BIN => push(Event::Bin),
             _ => return DefWindowProcW(hwnd, msg, wp, lp),
         }
     }
@@ -518,6 +535,21 @@ impl Ui {
         visual.SetSize(v2(w, h))?;
         visual.SetBrush(&self.c.CreateSurfaceBrushWithSurface(&surface)?)?;
         Ok(Canvas { visual, surface })
+    }
+
+    /// Un trozo de una textura como visual aparte: lo que se pinte después en ella se ve
+    /// también en él.
+    pub fn slice(&self, canvas: &Canvas, at: Vector2, size: Vector2) -> Result<SpriteVisual> {
+        let brush = self.c.CreateSurfaceBrushWithSurface(&canvas.surface)?;
+        brush.SetStretch(CompositionStretch::None)?;
+        brush.SetHorizontalAlignmentRatio(0.0)?;
+        brush.SetVerticalAlignmentRatio(0.0)?;
+        brush.SetOffset(v2(-at.x, -at.y))?;
+        let visual = self.c.CreateSpriteVisual()?;
+        visual.SetSize(size)?;
+        visual.SetOffset(v3(at.x, at.y))?;
+        visual.SetBrush(&brush)?;
+        Ok(visual)
     }
 
     pub fn draw(&self, canvas: &Canvas, f: impl FnOnce(&Pen) -> Result<()>) -> Result<()> {
@@ -768,7 +800,10 @@ impl Pen<'_> {
 
     /// Un rectángulo con los extremos redondos.
     pub fn pill(&self, at: Vector2, size: Vector2) -> Result<ID2D1Geometry> {
-        let radius = size.x.min(size.y) / 2.0;
+        self.rounded(at, size, size.x.min(size.y) / 2.0)
+    }
+
+    fn rounded(&self, at: Vector2, size: Vector2, radius: f32) -> Result<ID2D1Geometry> {
         let area = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
                 left: at.x,
@@ -864,7 +899,126 @@ impl Pen<'_> {
         unsafe { self.dc.DrawGeometry(shape, brush, thick, None) };
     }
 
-    /// Una superficie del tema, sin desenfocar lo de detrás: para miniaturas.
+    /// Lo que mide el borde de una forma.
+    pub fn perimeter(&self, shape: &ID2D1Geometry) -> Result<f32> {
+        // SAFETY: solo se lee.
+        unsafe { shape.ComputeLength(None, 0.25) }
+    }
+
+    /// El punto del borde que está a `long` de su principio.
+    pub fn along(&self, shape: &ID2D1Geometry, long: f32) -> Result<Vector2> {
+        let mut at = Vector2::default();
+        // SAFETY: `at` es local.
+        unsafe { shape.ComputePointAtLength(long, None, 0.25, Some(&mut at), None)? };
+        Ok(at)
+    }
+
+    /// Un tramo del borde de una forma cerrada: `long` desde `from`, aunque pase por donde
+    /// empieza. `around` es lo que mide entero.
+    pub fn stretch(
+        &self,
+        shape: &ID2D1Geometry,
+        brush: &ID2D1Brush,
+        thick: f32,
+        around: f32,
+        from: f32,
+        long: f32,
+    ) -> Result<()> {
+        // Una raya y un hueco que juntos dan justo la vuelta. Se miden en grosores.
+        let dashes = [long / thick, (around - long).max(0.0) / thick];
+        let style = D2D1_STROKE_STYLE_PROPERTIES {
+            lineJoin: D2D1_LINE_JOIN_ROUND,
+            miterLimit: 1.0,
+            dashStyle: D2D1_DASH_STYLE_CUSTOM,
+            dashOffset: (-from).rem_euclid(around) / thick,
+            ..Default::default()
+        };
+        // SAFETY: todo vive durante las llamadas.
+        unsafe {
+            let factory = self.d2d.GetFactory()?;
+            let style = factory.CreateStrokeStyle(&style, Some(&dashes))?;
+            self.dc.DrawGeometry(shape, brush, thick, &style);
+        }
+        Ok(())
+    }
+
+    /// Solo la sombra de una forma, difuminada y en su sitio.
+    fn cast_shadow(&self, shape: &ID2D1Geometry, shadow: &Shadow) -> Result<()> {
+        let k = self.scale;
+        // El compositor difumina con esta misma desviación.
+        let by = v2(shadow.offset_x * k, shadow.offset_y * k);
+        self.blurred(shadow.blur * k / 3.0, by, |pen| {
+            pen.fill(shape, &pen.ink(shadow.color.into())?);
+            Ok(())
+        })
+    }
+
+    /// Lo que pinte `f`, difuminado y apartado `by`.
+    pub fn blurred(
+        &self,
+        deviation: f32,
+        by: Vector2,
+        f: impl FnOnce(&Pen) -> Result<()>,
+    ) -> Result<()> {
+        // Se graba aparte: el difuminado necesita una imagen entera.
+        // SAFETY: la grabación se cierra antes de usarla y todo sale del mismo dispositivo.
+        unsafe {
+            let side = self
+                .d2d
+                .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            let tape = side.CreateCommandList()?;
+            side.SetTarget(&tape);
+            side.BeginDraw();
+            let drawn = f(&Pen {
+                dc: &side,
+                base: Matrix3x2::identity(),
+                ..*self
+            });
+            side.EndDraw(None, None)?;
+            tape.Close()?;
+            drawn?;
+
+            let blur = self.dc.CreateEffect(&CLSID_D2D1GaussianBlur)?;
+            blur.SetInput(0, &tape, true);
+            blur.SetValue(
+                D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32,
+                D2D1_PROPERTY_TYPE_FLOAT,
+                &deviation.to_ne_bytes(),
+            )?;
+            self.dc.DrawImage(
+                &blur.GetOutput()?,
+                Some(&by),
+                None,
+                D2D1_INTERPOLATION_MODE_LINEAR,
+                D2D1_COMPOSITE_MODE_SOURCE_OVER,
+            );
+        }
+        Ok(())
+    }
+
+    /// Todo menos la forma: su sombra es la que cae dentro de un hueco.
+    fn around(&self, shape: &ID2D1Geometry, at: Vector2, size: Vector2) -> Result<ID2D1Geometry> {
+        let far = 200.0 * self.scale;
+        // SAFETY: los rectángulos y la lista viven durante las llamadas.
+        unsafe {
+            let factory = self.d2d.GetFactory()?;
+            let all: ID2D1Geometry = factory
+                .CreateRectangleGeometry(&D2D_RECT_F {
+                    left: at.x - far,
+                    top: at.y - far,
+                    right: at.x + size.x + far,
+                    bottom: at.y + size.y + far,
+                })?
+                .cast()?;
+            let both = [Some(all), Some(shape.clone())];
+            factory
+                .CreateGeometryGroup(D2D1_FILL_MODE_ALTERNATE, &both)?
+                .cast()
+        }
+    }
+
+    /// Una superficie del tema, en una textura: no desenfoca lo de detrás. Sobre cristal
+    /// no lleva sombra, que se vería a través.
     pub fn surface(
         &self,
         at: Vector2,
@@ -874,18 +1028,31 @@ impl Pen<'_> {
         flush: Option<Side>,
     ) -> Result<()> {
         let (x, y, w, h) = (at.x, at.y, size.x, size.y);
-        let corners = [v2(x, y), v2(x + w, y), v2(x + w, y + h), v2(x, y + h)];
-        let shape = self.polygon(&corners, &[surface.radius; 4])?;
+        let radius = (surface.radius * self.scale).min(w.min(h) / 2.0);
+        let shape = self.rounded(at, size, radius)?;
+        if !material.sunken && !material.blur {
+            for shadow in material.shadows() {
+                self.cast_shadow(&shape, shadow)?;
+            }
+        }
         if let Some(shade) = surface.shade {
             self.fill(&shape, &self.ink(shade.into())?);
         }
         let tint =
             |top: Rgba, bottom: Rgba| self.gradient(at, v2(x, y + h), &[top.into(), bottom.into()]);
         self.fill(&shape, &tint(material.fill.top, material.fill.bottom)?);
+        if material.sunken {
+            let around = self.around(&shape, at, size)?;
+            self.clipped(&shape, || {
+                material
+                    .shadows()
+                    .try_for_each(|shadow| self.cast_shadow(&around, shadow))
+            })?;
+        }
         let Some(edge) = material.edge.as_ref().filter(|e| e.width > 0.0) else {
             return Ok(());
         };
-        let t = edge.width;
+        let t = edge.width * self.scale;
         let color = edge.top.into();
         match flush {
             None => self.outline(&shape, &tint(edge.top, edge.bottom)?, t),
@@ -1156,12 +1323,14 @@ pub struct Panel {
     sized: Vec<Visual>,
     clips: Vec<RectangleClip>,
     outline: Option<(CompositionRoundedRectangleGeometry, f32)>,
-    shadow: Option<(
+    shadows: Vec<(
         CompositionRoundedRectangleGeometry,
         CompositionVisualSurface,
     )>,
     /// La línea de una pieza pegada a un borde, solo por el lado de dentro.
     rim: Option<(SpriteVisual, Side, f32)>,
+    /// La luz de fuera y el filo que la sustituye cuando no tiene dónde caer.
+    light: Option<(SpriteVisual, Option<ShapeVisual>)>,
 }
 
 impl Panel {
@@ -1182,13 +1351,14 @@ impl Panel {
             sized: Vec::new(),
             clips: Vec::new(),
             outline: None,
-            shadow: None,
+            shadows: Vec::new(),
             rim: None,
+            light: None,
         };
         let radius = surface.radius * ui.scale;
         let r = v2(radius, radius);
 
-        if let Some(st) = &material.shadow {
+        for st in material.shadows() {
             let mask = c.CreateRoundedRectangleGeometry()?;
             mask.SetCornerRadius(r)?;
             let fill = c.CreateSpriteShapeWithGeometry(&mask)?;
@@ -1201,14 +1371,16 @@ impl Panel {
             source.SetSourceVisual(&shape)?;
             let shadow = c.CreateDropShadow()?;
             shadow.SetBlurRadius(st.blur * ui.scale)?;
-            shadow.SetOffset(v3(0.0, st.offset_y * ui.scale))?;
+            shadow.SetOffset(v3(st.offset_x * ui.scale, st.offset_y * ui.scale))?;
             shadow.SetColor(Color::from(st.color))?;
             shadow.SetMask(&c.CreateSurfaceBrushWithSurface(&source)?)?;
             let caster = c.CreateSpriteVisual()?;
             caster.SetShadow(&shadow)?;
             layers.InsertAtTop(&caster)?;
             panel.sized.push(caster.cast()?);
-            panel.shadow = Some((mask, source));
+            // La luz va detrás de la sombra: si la hay, es la última.
+            panel.light = material.highlight.as_ref().map(|_| (caster, None));
+            panel.shadows.push((mask, source));
         }
 
         let tint = |t: Rgba, b: Rgba| ui.gradient(t.into(), b.into());
@@ -1230,7 +1402,16 @@ impl Panel {
             panel.clips.push(clip);
         }
 
-        match (&material.edge, flush) {
+        // Sin borde propio, el filo hace de borde solo cuando la luz se apaga.
+        let filo = material.highlight.as_ref().map(|light| Edge {
+            width: 1.5,
+            top: light.color,
+            bottom: Rgba {
+                a: light.color.a / 2,
+                ..light.color
+            },
+        });
+        match (material.edge.as_ref().or(filo.as_ref()), flush) {
             (Some(edge), Some(side)) if edge.width > 0.0 => {
                 let thick = ui.px(edge.width).max(1.0);
                 let rim = ui.solid(thick, thick, edge.top.into())?;
@@ -1251,12 +1432,29 @@ impl Panel {
                 shape.Shapes()?.Append(&line)?;
                 layers.InsertAtTop(&shape)?;
                 panel.sized.push(shape.cast()?);
+                if material.edge.is_none()
+                    && let Some((_, filo)) = &mut panel.light
+                {
+                    shape.SetOpacity(0.0)?;
+                    *filo = Some(shape);
+                }
                 panel.outline = Some((outline, stroke));
             }
             _ => {}
         }
         panel.resize(w, h)?;
         Ok(panel)
+    }
+
+    /// Con una ventana detrás la luz de fuera parecería un halo: de 0, encendida, a 1.
+    pub fn dim(&self, part: f32) -> Result<()> {
+        if let Some((light, filo)) = &self.light {
+            light.SetOpacity(1.0 - part)?;
+            if let Some(filo) = filo {
+                filo.SetOpacity(part)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn resize(&self, w: f32, h: f32) -> Result<()> {
@@ -1267,7 +1465,7 @@ impl Panel {
             clip.SetRight(w)?;
             clip.SetBottom(h)?;
         }
-        if let Some((mask, source)) = &self.shadow {
+        for (mask, source) in &self.shadows {
             mask.SetSize(v2(w, h))?;
             source.SetSourceSize(v2(w, h))?;
         }
@@ -1292,5 +1490,76 @@ impl Panel {
 pub fn ms(v: u64) -> TimeSpan {
     TimeSpan {
         duration: v as i64 * 10_000,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slopuify::system::{
+        RegValue, announce_colors, read_registry, with_transparency, write_registry,
+    };
+    use std::{thread::sleep, time::Duration};
+    use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+
+    /// Apaga un momento las transparencias de Windows y pinta en la pantalla:
+    /// `cargo test glass -- --ignored`.
+    #[test]
+    #[ignore = "cambia Windows un momento"]
+    fn glass_is_clear_even_if_transparency_was_off() -> Result<()> {
+        const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+        const NAME: &str = "EnableTransparency";
+        let _queue = start_thread()?;
+        let ui = Ui::new(Compositor::new()?, 1.0)?;
+        let show = |x: i32, w: i32, brush: &CompositionBrush| {
+            let r = RECT {
+                left: x,
+                top: 40,
+                right: x + w,
+                bottom: 100,
+            };
+            let hwnd = create_window(Role::Ghost, r, true)?;
+            let sprite = ui.c.CreateSpriteVisual()?;
+            sprite.SetSize(v2(w as f32, 60.0))?;
+            sprite.SetBrush(brush)?;
+            let root = ui.c.CreateContainerVisual()?;
+            root.Children()?.InsertAtTop(&sprite)?;
+            let target = ui.attach(hwnd, &root)?;
+            show_window(hwnd, true);
+            Ok::<_, windows::core::Error>(target)
+        };
+        let was = read_registry(KEY, NAME).unwrap();
+        let seen = (|| {
+            write_registry(KEY, NAME, Some(&RegValue::dword(0))).unwrap();
+            announce_colors();
+            sleep(Duration::from_millis(1000));
+            let color =
+                ui.c.CreateColorBrushWithColor(opaque(Rgb::new(200, 120, 60)))?;
+            let mut kept = vec![show(30, 420, &color.cast()?)?];
+            for i in 0..5 {
+                kept.push(with_transparency(|| {
+                    let glass = ui.c.CreateHostBackdropBrush()?;
+                    show(40 + 80 * i, 60, &glass.cast()?)
+                })?);
+            }
+            let off = read_registry(KEY, NAME).unwrap();
+            assert_eq!(off, Some(RegValue::dword(0)), "no se ha dejado como estaba");
+            for _ in 0..60 {
+                pump();
+                sleep(Duration::from_millis(10));
+            }
+            // SAFETY: el contexto de la pantalla se suelta al acabar.
+            Ok::<_, windows::core::Error>(unsafe {
+                let dc = GetDC(None);
+                let seen = [0, 1, 2, 3, 4].map(|i| GetPixel(dc, 70 + 80 * i, 70).0);
+                ReleaseDC(None, dc);
+                seen
+            })
+        })();
+        write_registry(KEY, NAME, was.as_ref()).unwrap();
+        announce_colors();
+        destroy_windows();
+        assert_eq!(seen?, [0x003C_78C8; 5]);
+        Ok(())
     }
 }

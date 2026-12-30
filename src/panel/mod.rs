@@ -3,6 +3,7 @@
 //! La escena vive en otro proceso, así que cerrar el panel no quita el tema.
 
 mod grid;
+mod loading;
 mod options;
 mod preview;
 
@@ -22,7 +23,7 @@ use slopuify::{
 use windows::{
     UI::{
         Color,
-        Composition::{Compositor, ContainerVisual, Desktop::DesktopWindowTarget},
+        Composition::{Compositor, ContainerVisual, Desktop::DesktopWindowTarget, Visual},
     },
     Win32::{
         Foundation::*,
@@ -42,13 +43,19 @@ use windows::{
             WindowsAndMessaging::*,
         },
     },
-    core::{BOOL, HSTRING, Result, w},
+    core::{BOOL, HSTRING, Interface, Result, w},
 };
-use windows_numerics::Vector2;
+use windows_numerics::{Vector2, Vector3};
 
-use crate::escena::{apps::App, complain, facts::Facts, themes, ui::*};
+use crate::escena::{
+    apps::{self, App, Own, Pixels},
+    complain,
+    facts::Facts,
+    themes,
+    ui::*,
+};
 use grid::{HEADER, MARGIN, Pane};
-use options::{Act, Subject, Zone};
+use options::{Act, Choice, Subject, Way, Zone};
 use preview::{Frame, Props};
 
 const LOGO: &str = include_str!("../../assets/logo.svg");
@@ -60,8 +67,19 @@ const SIZE: (f32, f32) = (1080.0, 780.0);
 const SIZE_MIN: (f32, f32) = (760.0, 560.0);
 /// Franja con el nombre, al pie de cada hoja.
 const STRIP: f32 = 54.0;
+/// Lo que se separa el texto del zócalo de los lados.
+const PAD: f32 = 22.0;
+/// Lo que puede salirse de la hoja la luz de su borde.
+const HALO: f32 = 24.0;
 /// Las apps que caben en una miniatura sin apretarse.
 const APPS_MAX: usize = 7;
+const DESKTOP_MAX: usize = 6;
+/// Píxeles de los iconos de la lista: de sobra para pantallas al 200 %.
+const PICKER_ICON: i32 = 64;
+/// Lo que se desplaza cada trozo al cambiar de pantalla.
+const TRAVEL: f32 = 110.0;
+/// Milisegundos hasta que la pantalla que se va ya no se ve.
+const LEAVING: u32 = 330;
 /// Si en este tiempo la escena no ha dicho nada, algo ha ido mal.
 const PATIENCE: Duration = Duration::from_secs(15);
 
@@ -100,7 +118,11 @@ const HUES: [[Rgb; 3]; 4] = [
 ];
 
 const WATCH: usize = 1;
+const SETTLE: usize = 2;
+/// Mientras se pone un tema: el logo y el borde de su hoja van dando vueltas.
+const SPIN: usize = 3;
 const WM_RESTORED: u32 = WM_APP + 1;
+const WM_FOUND: u32 = WM_APP + 2;
 
 /// Lo que ofrece una hoja.
 enum Offer {
@@ -132,6 +154,15 @@ impl Ready {
 struct Options {
     /// La hoja del tema que se ajusta.
     tile: usize,
+    root: ContainerVisual,
+    pieces: Vec<Piece>,
+    /// Lo de dentro de la tarjeta, recortado para que no pise la miniatura.
+    inside: ContainerVisual,
+    rows: Vec<Piece>,
+    picker: Option<Picker>,
+    /// La lista que se está yendo.
+    closing: Option<Picker>,
+    /// Lo que se escribe; cada trozo se ve en su propia pieza.
     page: Canvas,
     picture: Canvas,
     zones: Vec<Zone>,
@@ -140,13 +171,154 @@ struct Options {
     focus: Option<Act>,
 }
 
+/// La lista de apps, dentro de la tarjeta de los ajustes.
+struct Picker {
+    rows: Vec<Choice>,
+    /// Lo que va encontrando el hilo que las busca.
+    inbox: Receiver<Found>,
+    loading: bool,
+    scroll: f32,
+    view: Canvas,
+    pieces: Vec<Piece>,
+}
+
+enum Found {
+    Apps(Vec<(String, String)>),
+    /// El icono de esa fila.
+    Icon(usize, Pixels),
+}
+
+/// Un trozo de una pantalla: entra y sale por su lado.
+#[derive(Clone)]
+struct Piece {
+    visual: Visual,
+    /// Su sitio.
+    home: Vector3,
+    way: Way,
+}
+
+impl Piece {
+    /// Tal como está colocado ahora.
+    fn new(visual: Visual, way: Way) -> Result<Self> {
+        let home = visual.Offset()?;
+        Ok(Self { visual, home, way })
+    }
+
+    fn place(&self, scale: f32, show: bool) -> (Vector3, f32) {
+        if show {
+            return (self.home, 1.0);
+        }
+        let far = TRAVEL * scale;
+        let (x, y) = match self.way {
+            Way::Left => (-far, 0.0),
+            Way::Right => (far, 0.0),
+            Way::Up => (0.0, -far / 2.0),
+            Way::Stay => (0.0, 0.0),
+        };
+        (v3(self.home.x + x, self.home.y + y), 0.0)
+    }
+
+    fn put(&self, scale: f32, show: bool) -> Result<()> {
+        let (at, opacity) = self.place(scale, show);
+        self.visual.SetOffset(at)?;
+        self.visual.SetOpacity(opacity)
+    }
+
+    /// El mismo trozo, saliendo por otro lado.
+    fn turned(&self, way: Way) -> Self {
+        Self {
+            way,
+            ..self.clone()
+        }
+    }
+}
+
+impl Options {
+    /// Lo que se ve ahora, para moverlo todo junto.
+    fn all(&self) -> Vec<Piece> {
+        let card = self.picker.as_ref().map_or(&self.rows, |p| &p.pieces);
+        self.pieces.iter().chain(card).cloned().collect()
+    }
+}
+
+impl Picker {
+    /// Empieza a buscar las apps: los nombres llegan enseguida y los iconos, poco a poco.
+    fn start(ui: &Ui, hwnd: HWND) -> Result<Self> {
+        let (found, inbox) = channel();
+        let window = hwnd.0 as usize;
+        apps::with_com(move || {
+            let tell = |what| {
+                let heard = found.send(what).is_ok();
+                // SAFETY: si la ventana ya no existe, el mensaje se pierde sin más.
+                let _ = unsafe {
+                    PostMessageW(Some(HWND(window as _)), WM_FOUND, WPARAM(0), LPARAM(0))
+                };
+                heard
+            };
+            let all = pins::catalog(&pins::load());
+            let targets: Vec<_> = all.iter().map(|a| a.1.clone()).collect();
+            if !tell(Found::Apps(all)) {
+                return;
+            }
+            for (i, target) in targets.iter().enumerate() {
+                // Si han cerrado la lista, nadie escucha.
+                if let Ok(icon) = apps::icon_of(target, PICKER_ICON)
+                    && !tell(Found::Icon(i, icon))
+                {
+                    return;
+                }
+            }
+        });
+        Ok(Self {
+            rows: Vec::new(),
+            inbox,
+            loading: true,
+            scroll: 0.0,
+            view: ui.canvas(1.0, 1.0)?,
+            pieces: Vec::new(),
+        })
+    }
+
+    /// La coloca en la tarjeta, a su tamaño.
+    fn mount(mut self, ui: &Ui, inside: &ContainerVisual, size: Vector2) -> Result<Self> {
+        self.view = ui.canvas(size.x, size.y)?;
+        self.pieces.clear();
+        for part in options::picker_parts(ui.scale, size) {
+            let visual = ui.slice(&self.view, part.at, part.size)?;
+            inside.Children()?.InsertAtTop(&visual)?;
+            self.pieces.push(Piece::new(visual.cast()?, part.way)?);
+        }
+        let (view, long) = options::list_heights(ui.scale, size.y, self.rows.len());
+        self.scroll = self.scroll.min((long - view).max(0.0));
+        Ok(self)
+    }
+
+    fn remove(&self, inside: &ContainerVisual) -> Result<()> {
+        let layers = inside.Children()?;
+        for piece in &self.pieces {
+            layers.Remove(&piece.visual)?;
+        }
+        Ok(())
+    }
+}
+
 struct Tile {
     offer: Offer,
     pane: Pane,
+    /// Su hueco en la lista: es lo que se mueve al cambiar de pantalla.
+    slot: ContainerVisual,
     root: ContainerVisual,
     /// La miniatura cuesta pintarla; el nombre y el borde cambian a menudo.
     picture: Canvas,
     cover: Canvas,
+}
+
+/// Lo que se mueve encima de la hoja que se está poniendo. Va aparte: así no hay que
+/// repintar la hoja en cada fotograma.
+struct Light {
+    tile: usize,
+    canvas: Canvas,
+    since: Instant,
 }
 
 enum Busy {
@@ -161,6 +333,9 @@ struct Panel {
     ui: Ui,
     _target: DesktopWindowTarget,
     root: ContainerVisual,
+    /// La pantalla de los temas y sus trozos.
+    home: ContainerVisual,
+    pieces: Vec<Piece>,
     header: Option<Canvas>,
     /// La lista, y dentro de ella lo que se desplaza.
     list: ContainerVisual,
@@ -175,11 +350,16 @@ struct Panel {
     current: Option<PathBuf>,
     themed: bool,
     busy: Busy,
+    light: Option<Light>,
     /// Desde cuándo está la escena poniendo un tema, lo haya pedido quien lo haya pedido.
     loading: Option<Instant>,
     /// Si las hojas se pintaron apagadas la última vez.
     dimmed: bool,
     options: Option<Options>,
+    /// Cuántas apps hay en el dock.
+    pinned: usize,
+    /// La vista de ajustes que se está yendo.
+    leaving: Option<Options>,
     problem: Option<String>,
     /// La hoja señalada. La siguiente a la última es el botón de ajustes.
     over: Option<usize>,
@@ -194,14 +374,22 @@ thread_local! {
 
 pub fn main() {
     if let Err(e) = run() {
-        complain(None, &format!("No se pudo abrir Slopuify: {e}"));
+        complain(&format!("No se pudo abrir Slopuify: {e}"));
     }
 }
 
 fn run() -> Result<()> {
     // SAFETY: un hwnd caducado solo hace fallar las llamadas.
     unsafe {
-        if let Ok(open) = FindWindowW(session::PANEL_CLASS, None) {
+        if !offscreen()
+            && let Ok(open) = FindWindowW(session::PANEL_CLASS, None)
+            && session::is_outdated(open)
+        {
+            // Es de otra versión: la releva esta.
+            let _ = PostMessageW(Some(open), WM_CLOSE, WPARAM(0), LPARAM(0));
+        } else if !offscreen()
+            && let Ok(open) = FindWindowW(session::PANEL_CLASS, None)
+        {
             if IsIconic(open).as_bool() {
                 let _ = ShowWindow(open, SW_RESTORE);
             }
@@ -289,6 +477,7 @@ fn create() -> Result<HWND> {
             Some(instance.into()),
             None,
         )?;
+        session::mark_build(hwnd);
         // La barra de título, del mismo color que la ventana: se ven como una pieza.
         let on = BOOL::from(true);
         let _ = DwmSetWindowAttribute(
@@ -394,6 +583,7 @@ impl Panel {
         let mut ui = Ui::new(Compositor::new()?, scale_of(hwnd))?;
         ui.font = FONT.into();
         let root = ui.c.CreateContainerVisual()?;
+        let home = ui.c.CreateContainerVisual()?;
         let list = ui.c.CreateContainerVisual()?;
         list.SetClip(&ui.c.CreateInsetClip()?)?;
         let sheet = ui.c.CreateContainerVisual()?;
@@ -401,11 +591,7 @@ impl Panel {
         let target = ui.attach(hwnd, &root)?;
         let mut facts = Facts::default();
         facts.update_sample();
-        let apps: Vec<App> = pins::load()
-            .iter()
-            .filter_map(|p| App::load(p).ok())
-            .take(APPS_MAX)
-            .collect();
+        let desktop = apps::on_desktop(DESKTOP_MAX);
         // El uso de CPU se mide entre dos lecturas.
         std::thread::sleep(Duration::from_millis(60));
         facts.update_sample();
@@ -414,11 +600,18 @@ impl Panel {
             ui,
             _target: target,
             root,
+            home,
+            pieces: Vec::new(),
             header: None,
             list,
             sheet,
             tiles: Vec::new(),
-            props: Props { apps, facts },
+            props: Props {
+                apps: Vec::new(),
+                bin: App::own(Own::Bin),
+                desktop,
+                facts,
+            },
             seen: Vec::new(),
             size: v2(0.0, 0.0),
             scroll: 0.0,
@@ -426,16 +619,39 @@ impl Panel {
             current: session::current_theme(),
             themed: session::is_themed(),
             busy: Busy::No,
+            light: None,
             loading: None,
             dimmed: false,
             options: None,
+            pinned: 0,
+            leaving: None,
             problem: None,
             over: None,
             pressed: None,
             focus: None,
         };
+        panel.read_dock();
         panel.load()?;
         Ok(panel)
+    }
+
+    /// Las apps del dock, para las miniaturas. Devuelve si han cambiado.
+    fn read_dock(&mut self) -> bool {
+        let pins = pins::load();
+        self.pinned = pins.len();
+        let mut old = std::mem::take(&mut self.props.apps);
+        let before: Vec<_> = old.iter().map(|a| a.target.clone()).collect();
+        self.props.apps = pins
+            .iter()
+            .filter_map(
+                |p| match old.iter().position(|a| pins::same(&a.target, p)) {
+                    Some(i) => Some(old.swap_remove(i)),
+                    None => App::load(p).ok(),
+                },
+            )
+            .take(APPS_MAX)
+            .collect();
+        !self.props.apps.iter().map(|a| &a.target).eq(&before)
     }
 
     /// Lee los temas y prepara una hoja para cada uno, y la última para Windows.
@@ -477,10 +693,13 @@ impl Panel {
             .zip(panes)
             .map(|(offer, pane)| {
                 let root = self.ui.c.CreateContainerVisual()?;
-                self.sheet.Children()?.InsertAtTop(&root)?;
+                let slot = self.ui.c.CreateContainerVisual()?;
+                slot.Children()?.InsertAtTop(&root)?;
+                self.sheet.Children()?.InsertAtTop(&slot)?;
                 Ok(Tile {
                     offer,
                     pane,
+                    slot,
                     root,
                     // De momento; `arrange` les da su tamaño.
                     picture: self.ui.canvas(1.0, 1.0)?,
@@ -505,8 +724,16 @@ impl Panel {
         let children = self.root.Children()?;
         children.RemoveAll()?;
         children.InsertAtTop(&ui.solid(self.size.x, self.size.y, opaque(BACK))?)?;
+        children.InsertAtTop(&self.home)?;
+        let children = self.home.Children()?;
+        children.RemoveAll()?;
+        self.pieces.clear();
         let header = ui.canvas(self.size.x, top)?;
-        children.InsertAtTop(&header.visual)?;
+        for part in options::header_parts(ui.scale, self.size.x) {
+            let visual = ui.slice(&header, part.at, part.size)?;
+            children.InsertAtTop(&visual)?;
+            self.pieces.push(Piece::new(visual.cast()?, part.way)?);
+        }
         self.header = Some(header);
 
         // La lista ocupa también los márgenes: las hojas crecen un poco al señalarlas.
@@ -522,7 +749,14 @@ impl Panel {
         );
         self.longest = (long + margin - view.y).max(0.0);
         for (tile, pane) in self.tiles.iter_mut().zip(panes) {
-            tile.root.SetOffset(v3(margin + pane.at.x, pane.at.y))?;
+            let way = if pane.at.x + pane.size.x / 2.0 < view.x / 2.0 - margin {
+                Way::Left
+            } else {
+                Way::Right
+            };
+            tile.slot.SetOffset(v3(margin + pane.at.x, pane.at.y))?;
+            tile.slot.SetOpacity(1.0)?;
+            self.pieces.push(Piece::new(tile.slot.cast()?, way)?);
             tile.root.SetSize(pane.size)?;
             tile.root
                 .SetCenterPoint(v3(pane.size.x / 2.0, pane.size.y / 2.0))?;
@@ -536,11 +770,18 @@ impl Panel {
         }
         self.scroll_to(self.scroll)?;
         self.paint_pictures()?;
+        // Con las hojas nuevas, la luz se vuelve a poner desde cero.
+        self.light = None;
         self.paint_state()?;
-        match &self.options {
-            Some(o) => self.open_options(o.tile),
-            None => Ok(()),
+        self.leaving = None;
+        if let Some(o) = &self.options {
+            self.open_options(o.tile)?;
+            // Los temas esperan fuera, por si se vuelve a ellos.
+            for piece in &self.pieces {
+                piece.put(self.ui.scale, false)?;
+            }
         }
+        self.settle()
     }
 
     fn ready(&self, i: usize) -> Option<&Ready> {
@@ -552,37 +793,218 @@ impl Panel {
 
     /// Los ajustes del tema puesto o, sin ninguno, del primero.
     fn toggle_options(&mut self) -> Result<()> {
-        if self.options.is_some() {
-            self.options = None;
+        self.settle()?;
+        if let Some(old) = self.options.take() {
             // Las miniaturas, con lo que se haya cambiado.
-            return self.arrange();
-        }
-        let themes = || (0..self.tiles.len()).filter(|i| self.ready(*i).is_some());
-        let current = themes().find(|i| self.is_current(&self.tiles[*i].offer));
-        match current.or(themes().next()) {
-            Some(i) => self.open_options(i),
-            None => Ok(()),
-        }
-    }
-
-    /// Monta la vista encima de todo, al tamaño de la ventana.
-    fn open_options(&mut self, tile: usize) -> Result<()> {
-        let (at, size) = options::picture(self.ui.scale, self.size);
-        let page = self.ui.canvas(self.size.x, self.size.y)?;
-        let picture = self.ui.canvas(size.x, size.y)?;
-        picture.visual.SetOffset(v3(at.x, at.y))?;
-        let children = self.root.Children()?;
-        if let Some(old) = &self.options {
-            for canvas in [&old.page, &old.picture] {
-                // Si ya no está en el árbol, no hay nada que quitar.
-                let _ = children.Remove(&canvas.visual);
+            self.paint_pictures()?;
+            self.paint_state()?;
+            self.home.SetIsVisible(true)?;
+            self.glide(&old.all(), false)?;
+            self.glide(&self.pieces, true)?;
+            self.leaving = Some(old);
+        } else {
+            let themes = || (0..self.tiles.len()).filter(|i| self.ready(*i).is_some());
+            let current = themes().find(|i| self.is_current(&self.tiles[*i].offer));
+            let Some(tile) = current.or(themes().next()) else {
+                return Ok(());
+            };
+            self.open_options(tile)?;
+            if let Some(new) = &self.options {
+                let all = new.all();
+                for piece in &all {
+                    piece.put(self.ui.scale, false)?;
+                }
+                self.glide(&self.pieces, false)?;
+                self.glide(&all, true)?;
             }
         }
-        children.InsertAtTop(&page.visual)?;
-        children.InsertAtTop(&picture.visual)?;
+        // SAFETY: ventana de este hilo.
+        unsafe { SetTimer(Some(self.hwnd), SETTLE, LEAVING, None) };
+        Ok(())
+    }
+
+    /// Enciende la luz de la hoja que se está poniendo, o la quita si ya no hay ninguna.
+    fn light_up(&mut self) -> Result<()> {
+        let busy = self.tiles.iter().position(|t| self.is_busy(&t.offer));
+        if self.light.as_ref().map(|l| l.tile) == busy {
+            return Ok(());
+        }
+        if let Some(old) = self.light.take() {
+            // SAFETY: ventana de este hilo; si no hay temporizador, solo falla.
+            let _ = unsafe { KillTimer(Some(self.hwnd), SPIN) };
+            // Si han cambiado las hojas, ya no está ahí.
+            if let Some(tile) = self.tiles.get(old.tile) {
+                let _ = tile.root.Children()?.Remove(&old.canvas.visual);
+            }
+        }
+        let Some(i) = busy else {
+            return Ok(());
+        };
+        let (tile, room) = (&self.tiles[i], self.ui.px(HALO));
+        let size = tile.pane.size;
+        let canvas = self.ui.canvas(size.x + 2.0 * room, size.y + 2.0 * room)?;
+        canvas.visual.SetOffset(v3(-room, -room))?;
+        tile.root.Children()?.InsertAtTop(&canvas.visual)?;
+        self.light = Some(Light {
+            tile: i,
+            canvas,
+            since: Instant::now(),
+        });
+        self.spin()?;
+        if animations() {
+            // SAFETY: ventana de este hilo.
+            unsafe { SetTimer(Some(self.hwnd), SPIN, 10, None) };
+        }
+        Ok(())
+    }
+
+    /// Un fotograma de la luz y del logo de espera.
+    fn spin(&self) -> Result<()> {
+        let Some(light) = &self.light else {
+            // SAFETY: ventana de este hilo; si no hay temporizador, solo falla.
+            let _ = unsafe { KillTimer(Some(self.hwnd), SPIN) };
+            return Ok(());
+        };
+        let Some(tile) = self.tiles.get(light.tile) else {
+            return Ok(());
+        };
+        let (pane, hues) = (&tile.pane, HUES[light.tile % 4].map(opaque));
+        let state = self.state(&tile.offer);
+        self.ui.draw(&light.canvas, |pen| {
+            let room = pen.px(HALO);
+            let corners = pane.corners.map(|p| v2(p.x + room, p.y + room));
+            let shape = pen.polygon(&corners, &pane.radii)?;
+            let size = v2(pane.size.x + 2.0 * room, pane.size.y + 2.0 * room);
+            let seconds = if animations() {
+                let seconds = light.since.elapsed().as_secs_f32();
+                loading::light(pen, &shape, size, &hues, seconds)?;
+                seconds
+            } else {
+                loading::glow(pen, &shape, size, &hues)?;
+                loading::STILL
+            };
+            // A la izquierda de «Poniendo…».
+            let (right, side) = (pane.size.x - pen.px(PAD), pen.px(34.0));
+            let wide = pen.measure(state, &style(14.0, 600, TEXT))?;
+            let at = v2(
+                room + right - wide - pen.px(10.0) - side,
+                room + pane.floor(right) - (pen.px(STRIP) + side) / 2.0,
+            );
+            loading::logo(pen, at, side, seconds)
+        })
+    }
+
+    /// Mueve los trozos de una pantalla a su hueco o hacia su lado, uno detrás de otro.
+    /// Salen desde donde estén: se puede volver a mitad de camino.
+    fn glide(&self, pieces: &[Piece], show: bool) -> Result<()> {
+        if !animations() {
+            return pieces.iter().try_for_each(|p| p.put(self.ui.scale, show));
+        }
+        let c = &self.ui.c;
+        // Se van con prisa y llegan frenando.
+        let (curve, length, wait, step) = if show {
+            ((v2(0.1, 0.8), v2(0.2, 1.0)), 420, 110, 22)
+        } else {
+            ((v2(0.5, 0.0), v2(0.9, 0.6)), 190, 0, 6)
+        };
+        let ease = c.CreateCubicBezierEasingFunction(curve.0, curve.1)?;
+        for (i, piece) in pieces.iter().enumerate() {
+            let (to, opacity) = piece.place(self.ui.scale, show);
+            let delay = ms(wait + i as u64 * step);
+            let slide = c.CreateVector3KeyFrameAnimation()?;
+            slide.InsertKeyFrameWithEasingFunction(1.0, to, &ease)?;
+            slide.SetDuration(ms(length))?;
+            slide.SetDelayTime(delay)?;
+            let fade = c.CreateScalarKeyFrameAnimation()?;
+            fade.InsertKeyFrameWithEasingFunction(1.0, opacity, &ease)?;
+            fade.SetDuration(ms(length))?;
+            fade.SetDelayTime(delay)?;
+            let visual = &piece.visual;
+            visual.StartAnimation(&HSTRING::from("Offset"), &slide)?;
+            visual.StartAnimation(&HSTRING::from("Opacity"), &fade)?;
+        }
+        Ok(())
+    }
+
+    /// Quita de en medio la pantalla que se ha ido.
+    fn settle(&mut self) -> Result<()> {
+        // SAFETY: ventana de este hilo; si no hay temporizador, solo falla.
+        let _ = unsafe { KillTimer(Some(self.hwnd), SETTLE) };
+        if let Some(old) = self.leaving.take() {
+            // Si ya no está en el árbol, no hay nada que quitar.
+            let _ = self.root.Children()?.Remove(&old.root);
+        }
+        if let Some(o) = &mut self.options
+            && let Some(old) = o.closing.take()
+        {
+            old.remove(&o.inside)?;
+        }
+        self.home.SetIsVisible(self.options.is_none())
+    }
+
+    /// Monta la vista encima de todo, al tamaño de la ventana y ya en su sitio.
+    fn open_options(&mut self, tile: usize) -> Result<()> {
+        let ui = &self.ui;
+        let root = ui.c.CreateContainerVisual()?;
+        let layers = root.Children()?;
+        let mut pieces = Vec::new();
+        let mut add = |visual: Visual, way| -> Result<()> {
+            layers.InsertAtTop(&visual)?;
+            pieces.push(Piece::new(visual, way)?);
+            Ok(())
+        };
+
+        let (at, size) = options::picture(ui.scale, self.size);
+        let picture = ui.canvas(size.x, size.y)?;
+        picture.visual.SetOffset(v3(at.x, at.y))?;
+        add(picture.visual.cast()?, Way::Left)?;
+        let (at, size) = options::card(ui.scale, self.size);
+        let card = ui.canvas(size.x, size.y)?;
+        ui.draw(&card, |pen| options::paint_card(pen, size))?;
+        card.visual.SetOffset(v3(at.x, at.y))?;
+        add(card.visual.cast()?, Way::Right)?;
+        let page = ui.canvas(self.size.x, self.size.y)?;
+        for part in options::parts(ui.scale, self.size) {
+            add(ui.slice(&page, part.at, part.size)?.cast()?, part.way)?;
+        }
+        let inside = ui.c.CreateContainerVisual()?;
+        inside.SetOffset(v3(at.x, at.y))?;
+        inside.SetSize(size)?;
+        let clip = ui.c.CreateInsetClip()?;
+        // Por los demás lados no estorba, y al entrar viene desde la derecha.
+        clip.SetRightInset(-2.0 * ui.px(TRAVEL))?;
+        inside.SetClip(&clip)?;
+        layers.InsertAtTop(&inside)?;
+        let mut rows = Vec::new();
+        for part in options::row_parts(ui.scale, self.size) {
+            let visual = ui.slice(&page, part.at, part.size)?;
+            visual.SetOffset(v3(part.at.x - at.x, part.at.y - at.y))?;
+            inside.Children()?.InsertAtTop(&visual)?;
+            rows.push(Piece::new(visual.cast()?, part.way)?);
+        }
+
+        let children = self.root.Children()?;
+        let mut picker = None;
+        if let Some(old) = &mut self.options {
+            let _ = children.Remove(&old.root);
+            // La lista sigue abierta, con el tamaño nuevo.
+            if let Some(p) = old.picker.take() {
+                picker = Some(p.mount(ui, &inside, size)?);
+                for row in &rows {
+                    row.turned(Way::Left).put(ui.scale, false)?;
+                }
+            }
+        }
+        children.InsertAtTop(&root)?;
         let focus = self.options.as_ref().and_then(|o| o.focus);
         self.options = Some(Options {
             tile,
+            root,
+            pieces,
+            inside,
+            rows,
+            picker,
+            closing: None,
             page,
             picture,
             zones: Vec::new(),
@@ -626,16 +1048,140 @@ impl Panel {
             current: self.current.as_ref() == Some(&r.file),
             several: themes.count() > 1,
             problem: self.problem.as_deref(),
+            apps: self.pinned,
         };
         let mut zones = Vec::new();
         self.ui.draw(&o.page, |pen| {
             zones = options::paint(pen, self.size, &subject, o.over, o.focus)?;
             Ok(())
         })?;
+        if let Some(p) = &o.picker {
+            let (at, size) = options::card(self.ui.scale, self.size);
+            // Las opciones de debajo ya no están.
+            zones.retain(|z| matches!(z.act, Act::Back | Act::Step(_)));
+            let picker = options::Picker {
+                size,
+                rows: &p.rows,
+                scroll: p.scroll,
+                loading: p.loading,
+            };
+            self.ui.draw(&p.view, |pen| {
+                zones.extend(options::paint_picker(pen, at, &picker, o.over, o.focus)?);
+                Ok(())
+            })?;
+        }
         if let Some(o) = &mut self.options {
             o.zones = zones;
         }
         Ok(())
+    }
+
+    /// Entra en la lista de apps o sale de ella.
+    fn toggle_picker(&mut self, open: bool) -> Result<()> {
+        self.settle()?;
+        let (_, size) = options::card(self.ui.scale, self.size);
+        let Some(o) = &mut self.options else {
+            return Ok(());
+        };
+        if o.picker.is_some() == open {
+            return Ok(());
+        }
+        (o.over, o.pressed) = (None, None);
+        let left: Vec<_> = o.rows.iter().map(|r| r.turned(Way::Left)).collect();
+        if open {
+            let picker = Picker::start(&self.ui, self.hwnd)?.mount(&self.ui, &o.inside, size)?;
+            let pieces = picker.pieces.clone();
+            o.picker = Some(picker);
+            // Con el teclado se sigue desde el botón de volver.
+            o.focus = o.focus.map(|_| Act::AppsBack);
+            for piece in &pieces {
+                piece.put(self.ui.scale, false)?;
+            }
+            self.paint_options()?;
+            self.glide(&left, false)?;
+            self.glide(&pieces, true)?;
+        } else if let Some(old) = o.picker.take() {
+            o.focus = o.focus.map(|_| Act::Apps);
+            let pieces = old.pieces.clone();
+            o.closing = Some(old);
+            self.paint_options()?;
+            self.glide(&pieces, false)?;
+            self.glide(&left, true)?;
+        }
+        // SAFETY: ventana de este hilo.
+        unsafe { SetTimer(Some(self.hwnd), SETTLE, LEAVING, None) };
+        Ok(())
+    }
+
+    /// Recoge lo que ha encontrado el hilo de las apps.
+    fn collect(&mut self) -> Result<()> {
+        let Some(p) = self.options.as_mut().and_then(|o| o.picker.as_mut()) else {
+            return Ok(());
+        };
+        let mut news = false;
+        while let Ok(found) = p.inbox.try_recv() {
+            news = true;
+            match found {
+                Found::Apps(apps) => {
+                    let pins = pins::load();
+                    p.loading = false;
+                    p.rows = apps
+                        .into_iter()
+                        .map(|(name, target)| Choice {
+                            on: pins.iter().any(|t| pins::same(t, &target)),
+                            name,
+                            target,
+                            icon: None,
+                        })
+                        .collect();
+                }
+                Found::Icon(i, icon) => {
+                    if let Some(row) = p.rows.get_mut(i) {
+                        row.icon = Some(icon);
+                    }
+                }
+            }
+        }
+        if news { self.paint_options() } else { Ok(()) }
+    }
+
+    /// Pone o quita una app. Las nuevas van al final.
+    fn choose(&mut self, row: usize) -> Result<()> {
+        let Some(p) = self.options.as_mut().and_then(|o| o.picker.as_mut()) else {
+            return Ok(());
+        };
+        let Some(target) = p.rows.get(row).map(|r| r.target.clone()) else {
+            return Ok(());
+        };
+        // Se lee otra vez: el dock también cambia la lista al arrastrar.
+        let mut pins = pins::load();
+        let on = !pins.iter().any(|t| pins::same(t, &target));
+        if on {
+            pins.push(target);
+        } else {
+            pins.retain(|t| !pins::same(t, &target));
+        }
+        self.problem = pins::save(&pins).err();
+        if self.problem.is_none() {
+            p.rows[row].on = on;
+            session::reload_dock();
+            self.read_dock();
+        }
+        self.paint_setup()?;
+        self.paint_options()
+    }
+
+    fn scroll_picker(&mut self, by: f32) -> Result<()> {
+        let (_, size) = options::card(self.ui.scale, self.size);
+        let Some(p) = self.options.as_mut().and_then(|o| o.picker.as_mut()) else {
+            return Ok(());
+        };
+        let (view, long) = options::list_heights(self.ui.scale, size.y, p.rows.len());
+        let to = (p.scroll + by).clamp(0.0, (long - view).max(0.0)).round();
+        if std::mem::replace(&mut p.scroll, to) == to {
+            return Ok(());
+        }
+        self.paint_options()
     }
 
     fn act(&mut self, act: Act) -> Result<()> {
@@ -644,6 +1190,9 @@ impl Panel {
         };
         match act {
             Act::Back => return self.toggle_options(),
+            Act::Apps => return self.toggle_picker(true),
+            Act::AppsBack => return self.toggle_picker(false),
+            Act::App(row) => return self.choose(row),
             Act::Step(forward) => {
                 let n = self.tiles.len();
                 let step = if forward { 1 } else { n - 1 };
@@ -754,9 +1303,10 @@ impl Panel {
     }
 
     /// Lo que cambia al usarla: cabecera, nombres y bordes.
-    fn paint_state(&self) -> Result<()> {
+    fn paint_state(&mut self) -> Result<()> {
         self.paint_header()?;
-        (0..self.tiles.len()).try_for_each(|i| self.paint_cover(i))
+        (0..self.tiles.len()).try_for_each(|i| self.paint_cover(i))?;
+        self.light_up()
     }
 
     fn paint_header(&self) -> Result<()> {
@@ -785,6 +1335,18 @@ impl Panel {
         })
     }
 
+    fn state(&self, offer: &Offer) -> &'static str {
+        match (offer, self.is_busy(offer), self.is_current(offer)) {
+            (Offer::Broken(..), ..) => "No se puede poner",
+            (Offer::Theme(_), true, _) => "Poniendo…",
+            (Offer::Theme(_), _, true) => "Puesto",
+            (Offer::Theme(_), ..) => "Poner",
+            (Offer::Windows(_), true, _) => "Restaurando…",
+            (Offer::Windows(_), _, true) => "Sin tema",
+            (Offer::Windows(_), ..) => "Restaurar",
+        }
+    }
+
     fn paint_cover(&self, i: usize) -> Result<()> {
         let Some(tile) = self.tiles.get(i) else {
             return self.paint_header();
@@ -792,30 +1354,19 @@ impl Panel {
         let Tile {
             offer, pane, cover, ..
         } = tile;
-        let (current, busy) = (self.is_current(offer), self.is_busy(offer));
+        let busy = self.is_busy(offer);
+        // Hasta que no acaba de ponerse, no está puesto.
+        let current = self.is_current(offer) && !busy;
         // Apagada: mientras se pone otro tema, no se puede pulsar.
         let off = self.locked() && !busy;
         tile.root.SetOpacity(if off { 0.4 } else { 1.0 })?;
         let lit = self.over == Some(i) && !current && self.can_use(offer);
-        let (name, state) = match offer {
-            Offer::Theme(r) => (
-                r.theme.name.as_str(),
-                match (busy, current) {
-                    (true, _) => "Poniendo…",
-                    (_, true) => "Puesto",
-                    _ => "Poner",
-                },
-            ),
-            Offer::Broken(folder, _) => (folder.as_str(), "No se puede poner"),
-            Offer::Windows(_) => (
-                "Tu Windows",
-                match (busy, current) {
-                    (true, _) => "Restaurando…",
-                    (_, true) => "Sin tema",
-                    _ => "Restaurar",
-                },
-            ),
+        let name = match offer {
+            Offer::Theme(r) => r.theme.name.as_str(),
+            Offer::Broken(folder, _) => folder.as_str(),
+            Offer::Windows(_) => "Tu Windows",
         };
+        let state = self.state(offer);
         let hues = HUES[i % 4].map(opaque);
         self.ui.draw(cover, |pen| {
             let shape = pen.polygon(&pane.corners, &pane.radii)?;
@@ -839,7 +1390,7 @@ impl Panel {
                     pen.fill(&foot, &pen.ink(opaque(slate))?);
                 }
                 // La mitad de fuera de la línea la quita el recorte.
-                let (brush, thick) = match (self.focus == Some(i), current || lit || busy) {
+                let (brush, thick) = match (self.focus == Some(i), current || lit) {
                     (true, _) => (pen.ink(opaque(TEXT))?, 7.0),
                     (_, true) => (rainbow, 5.0),
                     _ => (pen.ink(veil(0x24))?, 2.0),
@@ -853,7 +1404,7 @@ impl Panel {
                 (_, true) => (TEXT, TEXT),
                 _ => (TEXT, QUIET),
             };
-            let pad = pen.px(22.0);
+            let pad = pen.px(PAD);
             pen.write(name, at(pad), &style(18.0, 600, title), Align::Left)?;
             let label = style(14.0, 600, word);
             let wide = pen.write(state, at(w - pad), &label, Align::Right)?;
@@ -907,7 +1458,7 @@ impl Panel {
             (true, false) => 1.012,
             _ => 1.0,
         };
-        let to = windows_numerics::Vector3 {
+        let to = Vector3 {
             x: to,
             y: to,
             z: 1.0,
@@ -925,8 +1476,8 @@ impl Panel {
         // La señalada, por encima de sus vecinas.
         if usable && self.over == Some(i) {
             let layers = self.sheet.Children()?;
-            layers.Remove(&tile.root)?;
-            layers.InsertAtTop(&tile.root)?;
+            layers.Remove(&tile.slot)?;
+            layers.InsertAtTop(&tile.slot)?;
         }
         tile.root.StartAnimation(&HSTRING::from("Scale"), &slide)
     }
@@ -1043,6 +1594,12 @@ impl Panel {
             }
             self.arrange()?;
         }
+        // También se cambian arrastrando en el dock.
+        if self.read_dock() {
+            self.paint_pictures()?;
+            self.paint_setup()?;
+            self.paint_options()?;
+        }
         self.watch()
     }
 
@@ -1111,13 +1668,35 @@ impl Panel {
             let at = o
                 .focus
                 .and_then(|f| o.zones.iter().position(|z| z.act == f));
+            // En la lista se baja también por lo que no se ve.
+            if let (Some(p), Some(Act::App(row))) = (&o.picker, o.focus)
+                && matches!(key, VK_UP | VK_DOWN)
+                && let Some(next) = match key {
+                    VK_UP => row.checked_sub(1),
+                    _ => Some(row + 1).filter(|r| *r < p.rows.len()),
+                }
+            {
+                let (_, size) = options::card(self.ui.scale, self.size);
+                let to = options::scroll_for(self.ui.scale, size.y, p.scroll, next);
+                let by = to - p.scroll;
+                o.focus = Some(Act::App(next));
+                self.scroll_picker(by)?;
+                return self.paint_options();
+            }
             let to = match (key, at) {
+                (VK_ESCAPE, _) if o.picker.is_some() => return self.act(Act::AppsBack),
                 (VK_ESCAPE, _) => return self.act(Act::Back),
                 (VK_RETURN | VK_SPACE, Some(i)) => {
                     let act = o.zones[i].act;
                     return self.act(act);
                 }
                 (VK_TAB | VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT, None) => 0,
+                // Con el tabulador, la lista cuenta como una parada.
+                (VK_TAB, Some(_)) if !shift && matches!(o.focus, Some(Act::App(_))) => 0,
+                (VK_TAB, Some(i)) if shift && matches!(o.focus, Some(Act::App(_))) => {
+                    let list = |z: &Zone| matches!(z.act, Act::App(_));
+                    o.zones.iter().position(list).unwrap_or(i).saturating_sub(1)
+                }
                 (VK_TAB, Some(i)) if shift => (i + n - 1) % n,
                 (VK_UP | VK_LEFT, Some(i)) => (i + n - 1) % n,
                 (VK_TAB | VK_DOWN | VK_RIGHT, Some(i)) => (i + 1) % n,
@@ -1262,7 +1841,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 let _ = ScreenToClient(hwnd, &mut at);
                 with(|p| {
                     if p.options.is_some() {
-                        return Ok(());
+                        p.scroll_picker(-turn * p.ui.px(108.0))?;
+                        return p.mouse(Some((at.x as f32, at.y as f32)));
                     }
                     p.scroll_to(p.scroll - turn * p.ui.px(110.0))?;
                     p.point(p.at(at.x as f32, at.y as f32))
@@ -1270,8 +1850,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             WM_KEYDOWN => with(|p| p.key(VIRTUAL_KEY(wp.0 as u16))),
             WM_ACTIVATE if wp.0 & 0xFFFF != 0 => with(|p| p.refresh()),
+            WM_TIMER if wp.0 == SETTLE => with(|p| p.settle()),
+            WM_TIMER if wp.0 == SPIN => with(|p| p.spin()),
             WM_TIMER if !IsIconic(hwnd).as_bool() => with(|p| p.watch()),
             WM_RESTORED => with(|p| p.watch()),
+            WM_FOUND => with(|p| p.collect()),
             WM_ERASEBKGND => return LRESULT(1),
             WM_DESTROY => PostQuitMessage(0),
             _ => return DefWindowProcW(hwnd, msg, wp, lp),

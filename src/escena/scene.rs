@@ -1,11 +1,15 @@
 //! La escena: monta las piezas que pide el tema. No sabe de ningún tema concreto.
 
-use slopuify::theme::{Dock as DockSpec, Length, Piece, Side, Theme};
+use slopuify::{
+    desktop,
+    system::with_transparency,
+    theme::{Dock as DockSpec, Length, Piece, Side, Theme},
+};
 use windows::{Win32::Foundation::RECT, core::Result};
 
 use super::{
-    Cover, background::Background, bar::Bar, card::Card, dock::Dock, facts::Facts, shelf::Rack,
-    ui::*,
+    Cover, background::Background, bar::Bar, card::Card, dock::Dock, facts::Facts, search::Spot,
+    shelf::Rack, ui::*,
 };
 
 pub struct Scene {
@@ -63,6 +67,16 @@ impl Scene {
     }
 
     fn build(ui: &mut Ui, screen: RECT, theme: &Theme, kept: Option<Background>) -> Result<Self> {
+        if !offscreen() && theme.materials.values().any(|m| m.blur) {
+            // Los colores de Windows llegan después que las piezas. Si el cristal nace con
+            // las transparencias apagadas, se queda en negro aunque luego se enciendan.
+            with_transparency(|| Self::mount(ui, screen, theme, kept))
+        } else {
+            Self::mount(ui, screen, theme, kept)
+        }
+    }
+
+    fn mount(ui: &mut Ui, screen: RECT, theme: &Theme, kept: Option<Background>) -> Result<Self> {
         ui.font = theme.font.clone();
         let ui = &*ui;
         let area = beside(screen, theme.dock(), ui.scale);
@@ -76,13 +90,17 @@ impl Scene {
         }
         // Lo último que se manda al fondo queda más atrás: después de las tarjetas.
         let background = match (kept, &theme.background) {
-            (Some(kept), _) => {
-                to_back(kept.hwnd)?;
+            (Some(mut kept), _) => {
+                kept.place(theme.desktop_icons)?;
                 Some(kept)
             }
-            (None, Some(b)) => Some(Background::new(ui, screen, b)?),
+            (None, Some(b)) => Some(Background::new(ui, screen, b, theme.desktop_icons)?),
             (None, None) => None,
         };
+        if !offscreen() {
+            // Con fondo propio basta con taparlos.
+            desktop::show_icons(theme.desktop_icons || background.is_some());
+        }
         Ok(Self {
             dock: Dock::new(ui, screen, theme)?,
             bars,
@@ -93,6 +111,35 @@ impl Scene {
 
     pub fn pointer(&mut self, at: Option<(f32, f32)>) -> Result<()> {
         self.dock.pointer(at)
+    }
+
+    /// Dónde poner el buscador de Windows.
+    pub fn search_spot(&self) -> Spot {
+        let mut spot = self.dock.search_spot();
+        for bar in &self.bars {
+            bar.keep_clear(&mut spot.free);
+        }
+        spot
+    }
+
+    /// Mientras `on`, el dock no se esconde.
+    /// Devuelve si eso cambia algo.
+    pub fn hold(&mut self, on: bool) -> bool {
+        self.dock.hold(on)
+    }
+
+    pub fn watch_bin(&mut self, ui: &Ui, now: bool) -> Result<bool> {
+        self.dock.watch_bin(ui, now)
+    }
+
+    /// Si hay que mirar de vez en cuando qué tiene detrás el dock.
+    pub fn minds_behind(&self) -> bool {
+        self.dock.glow_reach.is_some()
+    }
+
+    /// Mira si el dock tiene una ventana detrás. Devuelve si ha cambiado.
+    pub fn look_behind(&mut self) -> bool {
+        self.dock.look_behind()
     }
 
     pub fn click(&mut self) {
@@ -115,6 +162,9 @@ impl Scene {
 
     pub fn second(&mut self, ui: &Ui, facts: &Facts) -> Result<()> {
         self.dock.clock(ui, facts)?;
+        if let Some(b) = &mut self.background {
+            b.watch();
+        }
         for card in &mut self.cards {
             card.update(ui, facts)?;
         }

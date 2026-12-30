@@ -49,6 +49,10 @@ pub struct Settings {
     pub start: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub search: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recycle_bin: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop_icons: Option<bool>,
 }
 
 type All = BTreeMap<String, Settings>;
@@ -90,6 +94,7 @@ pub fn save(theme: &Path, settings: &Settings) -> Result<(), String> {
 impl Settings {
     /// Deja el tema como lo quiere la persona.
     pub fn apply(&self, theme: &mut Theme) {
+        theme.desktop_icons = self.desktop_icons.unwrap_or(theme.desktop_icons);
         for bar in bars(theme) {
             bar.visible = self.bar.unwrap_or(bar.visible);
         }
@@ -97,6 +102,7 @@ impl Settings {
         dock.auto_hide = self.auto_hide.unwrap_or(dock.auto_hide);
         dock.show_start = self.start.unwrap_or(dock.show_start);
         dock.search = self.search.unwrap_or(dock.search);
+        dock.recycle_bin = self.recycle_bin.unwrap_or(dock.recycle_bin);
         let (from, k) = (dock.edge, self.icons.map_or(1.0, IconSize::factor));
         resize(dock, k);
         if let Some(to) = self.edge.filter(|to| *to != from && edge_fits(theme, *to)) {
@@ -160,6 +166,11 @@ fn resize(dock: &mut Dock, k: f32) {
         &mut dock.separator.length,
     ] {
         *v *= k;
+    }
+    if let Some(p) = &mut icons.plate {
+        p.grow *= k;
+        let surfaces = [Some(&mut p.surface), p.front.as_mut()];
+        surfaces.into_iter().flatten().for_each(|s| s.radius *= k);
     }
     if let Some(m) = &mut dock.marker {
         m.inset *= k;
@@ -240,7 +251,7 @@ mod tests {
 
     #[test]
     fn nothing_changed_means_the_theme_as_it_is() {
-        for name in ["clay", "fosforo", "glassmorphislop"] {
+        for name in ["claudeslop", "macslop", "neumoslop"] {
             let same = with(name, Settings::default());
             assert_eq!(format!("{same:?}"), format!("{:?}", theme(name)));
         }
@@ -252,7 +263,7 @@ mod tests {
             edge: Some(Side::Top),
             ..Default::default()
         };
-        let t = with("glassmorphislop", top.clone());
+        let t = with("macslop", top.clone());
         assert_eq!(t.dock().edge, Side::Top);
         assert!(
             t.pieces
@@ -262,7 +273,7 @@ mod tests {
 
         // Con barra arriba y abajo no hay adónde apartarla: el dock se queda donde estaba.
         let mut full = with(
-            "glassmorphislop",
+            "macslop",
             Settings {
                 edge: Some(Side::Left),
                 ..Default::default()
@@ -285,12 +296,12 @@ mod tests {
             });
             all.collect()
         };
-        let before = cards(&theme("glassmorphislop"));
+        let before = cards(&theme("macslop"));
         let right = Settings {
             edge: Some(Side::Right),
             ..Default::default()
         };
-        let after = cards(&with("glassmorphislop", right));
+        let after = cards(&with("macslop", right));
         // El dock ocupa 78 + 2 × 14, y quedan 16 de aire.
         for (b, a) in before.iter().zip(&after) {
             assert_eq!((a.0, a.1), (b.0 + 72.0, b.1));
@@ -299,7 +310,7 @@ mod tests {
 
     #[test]
     fn icons_still_fit_in_every_size() {
-        for name in ["clay", "fosforo", "glassmorphislop"] {
+        for name in ["claudeslop", "macslop", "neumoslop"] {
             for icons in [IconSize::Small, IconSize::Large] {
                 let t = with(
                     name,
@@ -321,10 +332,14 @@ mod tests {
             auto_hide: Some(true),
             edge: Some(Side::Left),
             icons: Some(IconSize::Large),
+            desktop_icons: Some(true),
             ..Default::default()
         };
         let json = serde_json::to_string(&s).unwrap();
-        assert_eq!(json, r#"{"autoHide":true,"edge":"left","icons":"large"}"#);
+        assert_eq!(
+            json,
+            r#"{"autoHide":true,"edge":"left","icons":"large","desktopIcons":true}"#
+        );
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), s);
         // Un ajuste de una versión posterior no estropea los demás.
         let newer = r#"{"autoHide":true,"brillo":3}"#;

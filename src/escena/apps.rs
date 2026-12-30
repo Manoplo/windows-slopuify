@@ -7,7 +7,13 @@ use windows::{
         Storage::{
             EnhancedStorage::PKEY_AppUserModel_ID, Packaging::Appx::GetApplicationUserModelId,
         },
-        System::Threading::*,
+        System::{
+            Com::{
+                CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+                CoTaskMemFree, CoUninitialize,
+            },
+            Threading::*,
+        },
         UI::{
             Input::KeyboardAndMouse::*,
             Shell::{PropertiesSystem::*, *},
@@ -17,7 +23,7 @@ use windows::{
     core::{BOOL, HSTRING, PWSTR, Result, w},
 };
 
-use slopuify::pins;
+use slopuify::{pins, session};
 
 use super::ui::{Event, push};
 
@@ -37,6 +43,7 @@ pub enum Own {
     Start,
     Search,
     Power,
+    Bin,
 }
 
 /// Imagen BGRA con alfa premultiplicado.
@@ -47,22 +54,13 @@ pub struct Pixels {
 
 /// Tamaño al que se piden los iconos: de sobra para el dock ampliado.
 const ICON_PX: i32 = 160;
+/// La carpeta virtual de la papelera.
+const BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
 
 impl App {
     pub fn load(target: &str) -> Result<Self> {
         let item = pins::item(target)?;
-        let images: IShellItemImageFactory = windows::core::Interface::cast(&item)?;
-        let size = SIZE {
-            cx: ICON_PX,
-            cy: ICON_PX,
-        };
-        // SAFETY: el mapa de bits es nuestro y se libera tras copiarlo.
-        let icon = unsafe {
-            let bitmap = images.GetImage(size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)?;
-            let icon = pixels(bitmap);
-            let _ = DeleteObject(bitmap.into());
-            icon
-        };
+        let icon = icon(&item, ICON_PX)?;
         let program = pins::program(&item);
         // De una ruta suelta, el programa es ella misma.
         let program = if program.is_empty() { target } else { &program };
@@ -84,10 +82,15 @@ impl App {
             Own::Start => "Inicio",
             Own::Search => "Buscar",
             Own::Power => "Apagar",
+            Own::Bin => "Papelera",
         };
         Self {
             name: name.into(),
-            icon: None,
+            icon: match own {
+                // La de verdad: cambia según esté vacía o llena.
+                Own::Bin => Self::load(BIN).ok().and_then(|app| app.icon),
+                _ => None,
+            },
             own: Some(own),
             // No puede ser una app: los identificadores de Windows no llevan espacios.
             target: format!("slopuify {name}"),
@@ -137,8 +140,9 @@ impl Own {
     pub fn press(self) {
         match self {
             Self::Start => press_with_win(None),
-            Self::Search => press_with_win(Some(b'S')),
+            Self::Search => push(Event::ToggleSearch),
             Self::Power => push(Event::Power),
+            Self::Bin => open_bin(),
         }
     }
 }
@@ -173,7 +177,30 @@ pub fn press_with_win(letter: Option<u8>) {
     if super::ui::offscreen() {
         return;
     }
-    let key = |vk: VIRTUAL_KEY, up: bool| INPUT {
+    let mut keys = vec![key(VK_LWIN, false)];
+    if let Some(l) = letter {
+        let l = VIRTUAL_KEY(l as u16);
+        keys.extend([key(l, false), key(l, true)]);
+    }
+    keys.push(key(VK_LWIN, true));
+    send(&keys);
+}
+
+/// Para cerrar un panel del sistema que tenga el foco.
+pub fn press_escape() {
+    if !super::ui::offscreen() {
+        send(&[key(VK_ESCAPE, false), key(VK_ESCAPE, true)]);
+    }
+}
+
+/// Cada pulsación lleva su suelta en el mismo envío.
+fn send(keys: &[INPUT]) {
+    // SAFETY: la lista vive durante la llamada.
+    unsafe { SendInput(keys, size_of::<INPUT>() as i32) };
+}
+
+fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
+    INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
@@ -186,15 +213,125 @@ pub fn press_with_win(letter: Option<u8>) {
                 ..Default::default()
             },
         },
-    };
-    let mut keys = vec![key(VK_LWIN, false)];
-    if let Some(l) = letter {
-        let l = VIRTUAL_KEY(l as u16);
-        keys.extend([key(l, false), key(l, true)]);
     }
-    keys.push(key(VK_LWIN, true));
-    // SAFETY: cada pulsación lleva su suelta en el mismo envío.
-    unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
+}
+
+/// Los primeros iconos que el usuario tiene en su escritorio.
+pub fn on_desktop(count: usize) -> Vec<App> {
+    let mut found = Vec::new();
+    for folder in [&FOLDERID_Desktop, &FOLDERID_PublicDesktop] {
+        // SAFETY: Windows cede la cadena, y se libera tras copiarla.
+        let path = unsafe {
+            let Ok(path) = SHGetKnownFolderPath(folder, KF_FLAG_DEFAULT, None) else {
+                continue;
+            };
+            let text = path.to_string();
+            CoTaskMemFree(Some(path.0.cast()));
+            text
+        };
+        let files = path.ok().and_then(|p| std::fs::read_dir(p).ok());
+        let files = files.into_iter().flatten().flatten();
+        found.extend(files.map(|f| f.path().to_string_lossy().into_owned()));
+    }
+    // El único que Windows deja siempre ahí, y oculto.
+    found.retain(|f| file_name(f) != "desktop.ini");
+    found.sort_by_key(|f| file_name(f));
+    let apps = found.iter().filter_map(|f| App::load(f).ok());
+    apps.take(count).collect()
+}
+
+/// El icono de una app guardada, a unos `side` píxeles.
+pub fn icon_of(target: &str, side: i32) -> Result<Pixels> {
+    icon(&pins::item(target)?, side)
+}
+
+fn icon(item: &IShellItem2, side: i32) -> Result<Pixels> {
+    let images: IShellItemImageFactory = windows::core::Interface::cast(item)?;
+    let size = SIZE { cx: side, cy: side };
+    // SAFETY: el mapa de bits es nuestro y se libera tras copiarlo.
+    unsafe {
+        let bitmap = images.GetImage(size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)?;
+        let icon = pixels(bitmap);
+        let _ = DeleteObject(bitmap.into());
+        Ok(icon)
+    }
+}
+
+pub fn open_bin() {
+    if super::ui::offscreen() {
+        return;
+    }
+    let path = HSTRING::from(pins::address(BIN));
+    // SAFETY: los textos viven durante la llamada.
+    unsafe { ShellExecuteW(None, w!("open"), &path, None, None, SW_SHOWNORMAL) };
+}
+
+/// Si hay algo en la papelera.
+pub fn bin_is_full() -> bool {
+    let mut info = SHQUERYRBINFO {
+        cbSize: size_of::<SHQUERYRBINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `info` declara su tamaño.
+    let read = unsafe { SHQueryRecycleBinW(None, &mut info) };
+    read.is_ok() && info.i64NumItems > 0
+}
+
+/// Vacía la papelera. Windows pregunta antes, enseña el progreso y puede tardar: aparte,
+/// para que el dock siga vivo.
+pub fn empty_bin() {
+    if super::ui::offscreen() {
+        eprintln!("prueba: vaciar la papelera");
+        return;
+    }
+    with_com(|| {
+        // SAFETY: sin punteros.
+        let _ = unsafe { SHEmptyRecycleBinW(None, None, 0) };
+        session::bin_changed();
+    });
+}
+
+/// Manda archivos a la papelera, con la ventana de progreso y los avisos de Windows.
+pub fn recycle(files: Vec<String>) {
+    if super::ui::offscreen() {
+        eprintln!("prueba: a la papelera {files:?}");
+        return;
+    }
+    with_com(move || {
+        // Si algo no se puede borrar, Windows ya lo ha dicho en pantalla.
+        let _ = recycle_now(&files);
+        session::bin_changed();
+    });
+}
+
+fn recycle_now(files: &[String]) -> Result<()> {
+    // SAFETY: COM está iniciado en este hilo.
+    unsafe {
+        let work: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+        // Si no cabe en la papelera, pregunta antes de borrarlo del todo.
+        work.SetOperationFlags(
+            FOF_ALLOWUNDO | FOF_WANTNUKEWARNING | FOFX_ADDUNDORECORD | FOFX_RECYCLEONDELETE,
+        )?;
+        for file in files {
+            let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(file), None)?;
+            work.DeleteItem(&item, None)?;
+        }
+        work.PerformOperations()
+    }
+}
+
+/// Hace algo en otro hilo con COM iniciado: puede tardar o abrir ventanas de Windows.
+pub fn with_com(work: impl FnOnce() + Send + 'static) {
+    std::thread::spawn(|| {
+        // SAFETY: COM se inicia y se cierra en este hilo.
+        unsafe {
+            let started = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            work();
+            if started.is_ok() {
+                CoUninitialize();
+            }
+        }
+    });
 }
 
 /// La carpeta de Windows con todas las apps instaladas, para arrastrarlas al dock.
@@ -340,6 +477,55 @@ pub fn open_windows() -> Vec<Window> {
     list
 }
 
+/// Si alguna ventana pisa esa zona. Se pregunta varias veces por segundo: lo que más
+/// descarta va primero, y no se abre ningún proceso.
+pub fn any_over(area: RECT) -> bool {
+    unsafe extern "system" fn each(hwnd: HWND, found: LPARAM) -> BOOL {
+        // Lo que se ve pero no se puede tocar son capas de otros programas, no ventanas.
+        let ghost = WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+        // SAFETY: `found` apunta a la pareja de abajo mientras dura EnumWindows.
+        unsafe {
+            let (area, over) = &mut *(found.0 as *mut (RECT, bool));
+            if !IsWindowVisible(hwnd).as_bool()
+                || IsIconic(hwnd).as_bool()
+                || GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & ghost.0 != 0
+                || GetWindowTextLengthW(hwnd) == 0
+            {
+                return true.into();
+            }
+            let r = frame(hwnd);
+            let apart = r.right <= area.left
+                || r.left >= area.right
+                || r.bottom <= area.top
+                || r.top >= area.bottom;
+            *over = !apart
+                && !cloaked(hwnd)
+                && !["Progman", "WorkerW", "SlopuifyEscena"].contains(&class(hwnd).as_str());
+            // Con una basta.
+            (!*over).into()
+        }
+    }
+    let mut found = (area, false);
+    // SAFETY: ver `each`. Parar antes de tiempo también cuenta como error.
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut found as isize)) };
+    found.1
+}
+
+/// Lo que se ve de una ventana: sin el marco invisible que Windows le deja alrededor.
+fn frame(hwnd: HWND) -> RECT {
+    use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+    let mut r = RECT::default();
+    // SAFETY: el puntero y el tamaño describen el mismo RECT.
+    unsafe {
+        let size = size_of::<RECT>() as u32;
+        let out = (&raw mut r).cast();
+        if DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, out, size).is_err() {
+            let _ = GetWindowRect(hwnd, &mut r);
+        }
+    }
+    r
+}
+
 pub fn class(hwnd: HWND) -> String {
     let mut b = [0u16; 128];
     // SAFETY: el búfer declara su tamaño.
@@ -354,12 +540,18 @@ pub fn title(hwnd: HWND) -> String {
     String::from_utf16_lossy(&b[..n as usize])
 }
 
-fn cloaked(hwnd: HWND) -> bool {
+/// El sistema la tiene oculta, aunque diga ser visible.
+pub fn cloaked(hwnd: HWND) -> bool {
     use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
     let mut v = 0u32;
     // SAFETY: el puntero y el tamaño describen el mismo u32.
     let _ = unsafe { DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&raw mut v).cast(), 4) };
     v != 0
+}
+
+/// El nombre del programa que la ha abierto, en minúsculas.
+pub fn program(hwnd: HWND) -> String {
+    file_name(&process(hwnd).0)
 }
 
 fn app_id(hwnd: HWND) -> String {
@@ -397,5 +589,22 @@ fn process(hwnd: HWND) -> (String, String) {
         };
         let _ = CloseHandle(p);
         (path, id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Deja un archivo de prueba en la papelera de verdad: solo a mano, con `--ignored`.
+    #[test]
+    #[ignore]
+    fn files_go_to_the_bin() {
+        let file = std::env::temp_dir().join("slopuify-prueba-papelera.txt");
+        std::fs::write(&file, "prueba").unwrap();
+        // SAFETY: una vez, en el hilo de la prueba.
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        recycle_now(&[file.to_string_lossy().into_owned()]).unwrap();
+        assert!(!file.exists());
     }
 }
