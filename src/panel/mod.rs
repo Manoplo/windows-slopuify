@@ -22,7 +22,7 @@ use slopuify::{
 use windows::{
     UI::{
         Color,
-        Composition::{Compositor, ContainerVisual, Desktop::DesktopWindowTarget},
+        Composition::{Compositor, ContainerVisual, Desktop::DesktopWindowTarget, Visual},
     },
     Win32::{
         Foundation::*,
@@ -42,13 +42,19 @@ use windows::{
             WindowsAndMessaging::*,
         },
     },
-    core::{BOOL, HSTRING, Result, w},
+    core::{BOOL, HSTRING, Interface, Result, w},
 };
-use windows_numerics::Vector2;
+use windows_numerics::{Vector2, Vector3};
 
-use crate::escena::{apps::App, complain, facts::Facts, themes, ui::*};
+use crate::escena::{
+    apps::{self, App, Own},
+    complain,
+    facts::Facts,
+    themes,
+    ui::*,
+};
 use grid::{HEADER, MARGIN, Pane};
-use options::{Act, Subject, Zone};
+use options::{Act, Subject, Way, Zone};
 use preview::{Frame, Props};
 
 const LOGO: &str = include_str!("../../assets/logo.svg");
@@ -62,6 +68,11 @@ const SIZE_MIN: (f32, f32) = (760.0, 560.0);
 const STRIP: f32 = 54.0;
 /// Las apps que caben en una miniatura sin apretarse.
 const APPS_MAX: usize = 7;
+const DESKTOP_MAX: usize = 6;
+/// Lo que se desplaza cada trozo al cambiar de pantalla.
+const TRAVEL: f32 = 110.0;
+/// Milisegundos hasta que la pantalla que se va ya no se ve.
+const LEAVING: u32 = 330;
 /// Si en este tiempo la escena no ha dicho nada, algo ha ido mal.
 const PATIENCE: Duration = Duration::from_secs(15);
 
@@ -100,6 +111,7 @@ const HUES: [[Rgb; 3]; 4] = [
 ];
 
 const WATCH: usize = 1;
+const SETTLE: usize = 2;
 const WM_RESTORED: u32 = WM_APP + 1;
 
 /// Lo que ofrece una hoja.
@@ -132,6 +144,9 @@ impl Ready {
 struct Options {
     /// La hoja del tema que se ajusta.
     tile: usize,
+    root: ContainerVisual,
+    pieces: Vec<Piece>,
+    /// Lo que se escribe; cada trozo se ve en su propia pieza.
     page: Canvas,
     picture: Canvas,
     zones: Vec<Zone>,
@@ -140,9 +155,47 @@ struct Options {
     focus: Option<Act>,
 }
 
+/// Un trozo de una pantalla: entra y sale por su lado.
+struct Piece {
+    visual: Visual,
+    /// Su sitio.
+    home: Vector3,
+    way: Way,
+}
+
+impl Piece {
+    /// Tal como está colocado ahora.
+    fn new(visual: Visual, way: Way) -> Result<Self> {
+        let home = visual.Offset()?;
+        Ok(Self { visual, home, way })
+    }
+
+    fn place(&self, scale: f32, show: bool) -> (Vector3, f32) {
+        if show {
+            return (self.home, 1.0);
+        }
+        let far = TRAVEL * scale;
+        let (x, y) = match self.way {
+            Way::Left => (-far, 0.0),
+            Way::Right => (far, 0.0),
+            Way::Up => (0.0, -far / 2.0),
+            Way::Stay => (0.0, 0.0),
+        };
+        (v3(self.home.x + x, self.home.y + y), 0.0)
+    }
+
+    fn put(&self, scale: f32, show: bool) -> Result<()> {
+        let (at, opacity) = self.place(scale, show);
+        self.visual.SetOffset(at)?;
+        self.visual.SetOpacity(opacity)
+    }
+}
+
 struct Tile {
     offer: Offer,
     pane: Pane,
+    /// Su hueco en la lista: es lo que se mueve al cambiar de pantalla.
+    slot: ContainerVisual,
     root: ContainerVisual,
     /// La miniatura cuesta pintarla; el nombre y el borde cambian a menudo.
     picture: Canvas,
@@ -161,6 +214,9 @@ struct Panel {
     ui: Ui,
     _target: DesktopWindowTarget,
     root: ContainerVisual,
+    /// La pantalla de los temas y sus trozos.
+    home: ContainerVisual,
+    pieces: Vec<Piece>,
     header: Option<Canvas>,
     /// La lista, y dentro de ella lo que se desplaza.
     list: ContainerVisual,
@@ -180,6 +236,8 @@ struct Panel {
     /// Si las hojas se pintaron apagadas la última vez.
     dimmed: bool,
     options: Option<Options>,
+    /// La vista de ajustes que se está yendo.
+    leaving: Option<Options>,
     problem: Option<String>,
     /// La hoja señalada. La siguiente a la última es el botón de ajustes.
     over: Option<usize>,
@@ -201,7 +259,9 @@ pub fn main() {
 fn run() -> Result<()> {
     // SAFETY: un hwnd caducado solo hace fallar las llamadas.
     unsafe {
-        if let Ok(open) = FindWindowW(session::PANEL_CLASS, None) {
+        if !offscreen()
+            && let Ok(open) = FindWindowW(session::PANEL_CLASS, None)
+        {
             if IsIconic(open).as_bool() {
                 let _ = ShowWindow(open, SW_RESTORE);
             }
@@ -394,6 +454,7 @@ impl Panel {
         let mut ui = Ui::new(Compositor::new()?, scale_of(hwnd))?;
         ui.font = FONT.into();
         let root = ui.c.CreateContainerVisual()?;
+        let home = ui.c.CreateContainerVisual()?;
         let list = ui.c.CreateContainerVisual()?;
         list.SetClip(&ui.c.CreateInsetClip()?)?;
         let sheet = ui.c.CreateContainerVisual()?;
@@ -406,6 +467,7 @@ impl Panel {
             .filter_map(|p| App::load(p).ok())
             .take(APPS_MAX)
             .collect();
+        let desktop = apps::on_desktop(DESKTOP_MAX);
         // El uso de CPU se mide entre dos lecturas.
         std::thread::sleep(Duration::from_millis(60));
         facts.update_sample();
@@ -414,11 +476,18 @@ impl Panel {
             ui,
             _target: target,
             root,
+            home,
+            pieces: Vec::new(),
             header: None,
             list,
             sheet,
             tiles: Vec::new(),
-            props: Props { apps, facts },
+            props: Props {
+                apps,
+                bin: App::own(Own::Bin),
+                desktop,
+                facts,
+            },
             seen: Vec::new(),
             size: v2(0.0, 0.0),
             scroll: 0.0,
@@ -429,6 +498,7 @@ impl Panel {
             loading: None,
             dimmed: false,
             options: None,
+            leaving: None,
             problem: None,
             over: None,
             pressed: None,
@@ -477,10 +547,13 @@ impl Panel {
             .zip(panes)
             .map(|(offer, pane)| {
                 let root = self.ui.c.CreateContainerVisual()?;
-                self.sheet.Children()?.InsertAtTop(&root)?;
+                let slot = self.ui.c.CreateContainerVisual()?;
+                slot.Children()?.InsertAtTop(&root)?;
+                self.sheet.Children()?.InsertAtTop(&slot)?;
                 Ok(Tile {
                     offer,
                     pane,
+                    slot,
                     root,
                     // De momento; `arrange` les da su tamaño.
                     picture: self.ui.canvas(1.0, 1.0)?,
@@ -505,8 +578,16 @@ impl Panel {
         let children = self.root.Children()?;
         children.RemoveAll()?;
         children.InsertAtTop(&ui.solid(self.size.x, self.size.y, opaque(BACK))?)?;
+        children.InsertAtTop(&self.home)?;
+        let children = self.home.Children()?;
+        children.RemoveAll()?;
+        self.pieces.clear();
         let header = ui.canvas(self.size.x, top)?;
-        children.InsertAtTop(&header.visual)?;
+        for part in options::header_parts(ui.scale, self.size.x) {
+            let visual = ui.slice(&header, part.at, part.size)?;
+            children.InsertAtTop(&visual)?;
+            self.pieces.push(Piece::new(visual.cast()?, part.way)?);
+        }
         self.header = Some(header);
 
         // La lista ocupa también los márgenes: las hojas crecen un poco al señalarlas.
@@ -522,7 +603,14 @@ impl Panel {
         );
         self.longest = (long + margin - view.y).max(0.0);
         for (tile, pane) in self.tiles.iter_mut().zip(panes) {
-            tile.root.SetOffset(v3(margin + pane.at.x, pane.at.y))?;
+            let way = if pane.at.x + pane.size.x / 2.0 < view.x / 2.0 - margin {
+                Way::Left
+            } else {
+                Way::Right
+            };
+            tile.slot.SetOffset(v3(margin + pane.at.x, pane.at.y))?;
+            tile.slot.SetOpacity(1.0)?;
+            self.pieces.push(Piece::new(tile.slot.cast()?, way)?);
             tile.root.SetSize(pane.size)?;
             tile.root
                 .SetCenterPoint(v3(pane.size.x / 2.0, pane.size.y / 2.0))?;
@@ -537,10 +625,15 @@ impl Panel {
         self.scroll_to(self.scroll)?;
         self.paint_pictures()?;
         self.paint_state()?;
-        match &self.options {
-            Some(o) => self.open_options(o.tile),
-            None => Ok(()),
+        self.leaving = None;
+        if let Some(o) = &self.options {
+            self.open_options(o.tile)?;
+            // Los temas esperan fuera, por si se vuelve a ellos.
+            for piece in &self.pieces {
+                piece.put(self.ui.scale, false)?;
+            }
         }
+        self.settle()
     }
 
     fn ready(&self, i: usize) -> Option<&Ready> {
@@ -552,37 +645,114 @@ impl Panel {
 
     /// Los ajustes del tema puesto o, sin ninguno, del primero.
     fn toggle_options(&mut self) -> Result<()> {
-        if self.options.is_some() {
-            self.options = None;
+        self.settle()?;
+        if let Some(old) = self.options.take() {
             // Las miniaturas, con lo que se haya cambiado.
-            return self.arrange();
-        }
-        let themes = || (0..self.tiles.len()).filter(|i| self.ready(*i).is_some());
-        let current = themes().find(|i| self.is_current(&self.tiles[*i].offer));
-        match current.or(themes().next()) {
-            Some(i) => self.open_options(i),
-            None => Ok(()),
-        }
-    }
-
-    /// Monta la vista encima de todo, al tamaño de la ventana.
-    fn open_options(&mut self, tile: usize) -> Result<()> {
-        let (at, size) = options::picture(self.ui.scale, self.size);
-        let page = self.ui.canvas(self.size.x, self.size.y)?;
-        let picture = self.ui.canvas(size.x, size.y)?;
-        picture.visual.SetOffset(v3(at.x, at.y))?;
-        let children = self.root.Children()?;
-        if let Some(old) = &self.options {
-            for canvas in [&old.page, &old.picture] {
-                // Si ya no está en el árbol, no hay nada que quitar.
-                let _ = children.Remove(&canvas.visual);
+            self.paint_pictures()?;
+            self.paint_state()?;
+            self.home.SetIsVisible(true)?;
+            self.glide(&old.pieces, false)?;
+            self.glide(&self.pieces, true)?;
+            self.leaving = Some(old);
+        } else {
+            let themes = || (0..self.tiles.len()).filter(|i| self.ready(*i).is_some());
+            let current = themes().find(|i| self.is_current(&self.tiles[*i].offer));
+            let Some(tile) = current.or(themes().next()) else {
+                return Ok(());
+            };
+            self.open_options(tile)?;
+            if let Some(new) = &self.options {
+                for piece in &new.pieces {
+                    piece.put(self.ui.scale, false)?;
+                }
+                self.glide(&self.pieces, false)?;
+                self.glide(&new.pieces, true)?;
             }
         }
-        children.InsertAtTop(&page.visual)?;
-        children.InsertAtTop(&picture.visual)?;
+        // SAFETY: ventana de este hilo.
+        unsafe { SetTimer(Some(self.hwnd), SETTLE, LEAVING, None) };
+        Ok(())
+    }
+
+    /// Mueve los trozos de una pantalla a su hueco o hacia su lado, uno detrás de otro.
+    /// Salen desde donde estén: se puede volver a mitad de camino.
+    fn glide(&self, pieces: &[Piece], show: bool) -> Result<()> {
+        if !animations() {
+            return pieces.iter().try_for_each(|p| p.put(self.ui.scale, show));
+        }
+        let c = &self.ui.c;
+        // Se van con prisa y llegan frenando.
+        let (curve, length, wait, step) = if show {
+            ((v2(0.1, 0.8), v2(0.2, 1.0)), 420, 110, 22)
+        } else {
+            ((v2(0.5, 0.0), v2(0.9, 0.6)), 190, 0, 6)
+        };
+        let ease = c.CreateCubicBezierEasingFunction(curve.0, curve.1)?;
+        for (i, piece) in pieces.iter().enumerate() {
+            let (to, opacity) = piece.place(self.ui.scale, show);
+            let delay = ms(wait + i as u64 * step);
+            let slide = c.CreateVector3KeyFrameAnimation()?;
+            slide.InsertKeyFrameWithEasingFunction(1.0, to, &ease)?;
+            slide.SetDuration(ms(length))?;
+            slide.SetDelayTime(delay)?;
+            let fade = c.CreateScalarKeyFrameAnimation()?;
+            fade.InsertKeyFrameWithEasingFunction(1.0, opacity, &ease)?;
+            fade.SetDuration(ms(length))?;
+            fade.SetDelayTime(delay)?;
+            let visual = &piece.visual;
+            visual.StartAnimation(&HSTRING::from("Offset"), &slide)?;
+            visual.StartAnimation(&HSTRING::from("Opacity"), &fade)?;
+        }
+        Ok(())
+    }
+
+    /// Quita de en medio la pantalla que se ha ido.
+    fn settle(&mut self) -> Result<()> {
+        // SAFETY: ventana de este hilo; si no hay temporizador, solo falla.
+        let _ = unsafe { KillTimer(Some(self.hwnd), SETTLE) };
+        if let Some(old) = self.leaving.take() {
+            // Si ya no está en el árbol, no hay nada que quitar.
+            let _ = self.root.Children()?.Remove(&old.root);
+        }
+        self.home.SetIsVisible(self.options.is_none())
+    }
+
+    /// Monta la vista encima de todo, al tamaño de la ventana y ya en su sitio.
+    fn open_options(&mut self, tile: usize) -> Result<()> {
+        let ui = &self.ui;
+        let root = ui.c.CreateContainerVisual()?;
+        let layers = root.Children()?;
+        let mut pieces = Vec::new();
+        let mut add = |visual: Visual, way| -> Result<()> {
+            layers.InsertAtTop(&visual)?;
+            pieces.push(Piece::new(visual, way)?);
+            Ok(())
+        };
+
+        let (at, size) = options::picture(ui.scale, self.size);
+        let picture = ui.canvas(size.x, size.y)?;
+        picture.visual.SetOffset(v3(at.x, at.y))?;
+        add(picture.visual.cast()?, Way::Left)?;
+        let (at, size) = options::card(ui.scale, self.size);
+        let card = ui.canvas(size.x, size.y)?;
+        ui.draw(&card, |pen| options::paint_card(pen, size))?;
+        card.visual.SetOffset(v3(at.x, at.y))?;
+        add(card.visual.cast()?, Way::Right)?;
+        let page = ui.canvas(self.size.x, self.size.y)?;
+        for part in options::parts(ui.scale, self.size) {
+            add(ui.slice(&page, part.at, part.size)?.cast()?, part.way)?;
+        }
+
+        let children = self.root.Children()?;
+        if let Some(old) = &self.options {
+            let _ = children.Remove(&old.root);
+        }
+        children.InsertAtTop(&root)?;
         let focus = self.options.as_ref().and_then(|o| o.focus);
         self.options = Some(Options {
             tile,
+            root,
+            pieces,
             page,
             picture,
             zones: Vec::new(),
@@ -907,7 +1077,7 @@ impl Panel {
             (true, false) => 1.012,
             _ => 1.0,
         };
-        let to = windows_numerics::Vector3 {
+        let to = Vector3 {
             x: to,
             y: to,
             z: 1.0,
@@ -925,8 +1095,8 @@ impl Panel {
         // La señalada, por encima de sus vecinas.
         if usable && self.over == Some(i) {
             let layers = self.sheet.Children()?;
-            layers.Remove(&tile.root)?;
-            layers.InsertAtTop(&tile.root)?;
+            layers.Remove(&tile.slot)?;
+            layers.InsertAtTop(&tile.slot)?;
         }
         tile.root.StartAnimation(&HSTRING::from("Scale"), &slide)
     }
@@ -1270,6 +1440,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             WM_KEYDOWN => with(|p| p.key(VIRTUAL_KEY(wp.0 as u16))),
             WM_ACTIVATE if wp.0 & 0xFFFF != 0 => with(|p| p.refresh()),
+            WM_TIMER if wp.0 == SETTLE => with(|p| p.settle()),
             WM_TIMER if !IsIconic(hwnd).as_bool() => with(|p| p.watch()),
             WM_RESTORED => with(|p| p.watch()),
             WM_ERASEBKGND => return LRESULT(1),

@@ -21,7 +21,7 @@ use windows::{
     core::{PCWSTR, w},
 };
 
-use crate::{snapshot, system::data_file, taskbar};
+use crate::{desktop, snapshot, system::data_file, taskbar};
 
 const FLAG: &str = "--guardian";
 /// Ventana invisible de la app que recibe los avisos.
@@ -66,6 +66,7 @@ pub fn ran_as_guardian() -> bool {
     wait(pid, INFINITE);
     // Tras un cierre normal ya no queda nada apuntado y no hay nada que hacer.
     if taskbar::hidden_by(pid) {
+        desktop::show_icons(true);
         let _ = taskbar::restore();
         if snapshot::is_active() {
             let _ = snapshot::restore();
@@ -200,6 +201,7 @@ pub fn restore_windows() -> Result<String, String> {
     let closed = close_app();
     let pending = taskbar::is_pending();
     // Siempre: aunque no conste nada, que la barra quede a la vista.
+    desktop::show_icons(true);
     taskbar::restore()?;
     if snapshot::is_active() || !(closed || pending) {
         match snapshot::restore() {

@@ -955,6 +955,11 @@
               ],
               "description": "Marca de las apps abiertas. Sin ella no se distinguen."
             },
+            "recycleBin": {
+              "default": false,
+              "description": "La papelera de reciclaje, al final. El usuario puede cambiarlo en los ajustes.",
+              "type": "boolean"
+            },
             "search": {
               "default": false,
               "description": "Un icono que abre el buscador de Windows, junto al de Inicio. El usuario puede\ncambiarlo en los ajustes.",
@@ -1502,6 +1507,11 @@
         }
       ],
       "description": "Sin esta parte se ve el `wallpaper`."
+    },
+    "desktopIcons": {
+      "default": false,
+      "description": "Si se ven los iconos que el usuario tiene en su escritorio de Windows, por encima\ndel fondo y por debajo de las piezas. El usuario puede cambiarlo en los ajustes.",
+      "type": "boolean"
     },
     "font": {
       "default": "Segoe UI Variable Display",

@@ -1,11 +1,14 @@
 //! La escena: monta las piezas que pide el tema. No sabe de ningún tema concreto.
 
-use slopuify::theme::{Dock as DockSpec, Length, Piece, Side, Theme};
+use slopuify::{
+    desktop,
+    theme::{Dock as DockSpec, Length, Piece, Side, Theme},
+};
 use windows::{Win32::Foundation::RECT, core::Result};
 
 use super::{
-    Cover, background::Background, bar::Bar, card::Card, dock::Dock, facts::Facts, shelf::Rack,
-    ui::*,
+    Cover, background::Background, bar::Bar, card::Card, dock::Dock, facts::Facts, search::Spot,
+    shelf::Rack, ui::*,
 };
 
 pub struct Scene {
@@ -76,13 +79,17 @@ impl Scene {
         }
         // Lo último que se manda al fondo queda más atrás: después de las tarjetas.
         let background = match (kept, &theme.background) {
-            (Some(kept), _) => {
-                to_back(kept.hwnd)?;
+            (Some(mut kept), _) => {
+                kept.place(theme.desktop_icons)?;
                 Some(kept)
             }
-            (None, Some(b)) => Some(Background::new(ui, screen, b)?),
+            (None, Some(b)) => Some(Background::new(ui, screen, b, theme.desktop_icons)?),
             (None, None) => None,
         };
+        if !offscreen() {
+            // Con fondo propio basta con taparlos.
+            desktop::show_icons(theme.desktop_icons || background.is_some());
+        }
         Ok(Self {
             dock: Dock::new(ui, screen, theme)?,
             bars,
@@ -93,6 +100,25 @@ impl Scene {
 
     pub fn pointer(&mut self, at: Option<(f32, f32)>) -> Result<()> {
         self.dock.pointer(at)
+    }
+
+    /// Dónde poner el buscador de Windows.
+    pub fn search_spot(&self) -> Spot {
+        let mut spot = self.dock.search_spot();
+        for bar in &self.bars {
+            bar.keep_clear(&mut spot.free);
+        }
+        spot
+    }
+
+    /// Mientras `on`, el dock no se esconde.
+    /// Devuelve si eso cambia algo.
+    pub fn hold(&mut self, on: bool) -> bool {
+        self.dock.hold(on)
+    }
+
+    pub fn watch_bin(&mut self, ui: &Ui) -> Result<bool> {
+        self.dock.watch_bin(ui)
     }
 
     pub fn click(&mut self) {
@@ -115,6 +141,9 @@ impl Scene {
 
     pub fn second(&mut self, ui: &Ui, facts: &Facts) -> Result<()> {
         self.dock.clock(ui, facts)?;
+        if let Some(b) = &mut self.background {
+            b.watch();
+        }
         for card in &mut self.cards {
             card.update(ui, facts)?;
         }

@@ -10,7 +10,7 @@ use std::{
 };
 
 use slopuify::{
-    session, snapshot, taskbar,
+    desktop, session, snapshot, taskbar,
     theme::{Align, Edge, Enter, Material, Rgb, Rgba, Side, Surface, TextStyle},
 };
 
@@ -114,6 +114,10 @@ pub enum Event {
     Themed(usize),
     /// Han cambiado los ajustes del tema puesto.
     Settings,
+    /// Clic en la lupa del dock.
+    ToggleSearch,
+    /// Mirar dónde está el buscador de Windows.
+    Search,
     /// Enseñar las opciones de apagado.
     Power,
     Quit,
@@ -180,6 +184,8 @@ pub enum Role {
 }
 
 const DISPLAY_TIMER: usize = 2;
+/// Mientras el buscador de Windows está abierto.
+pub const SEARCH_TIMER: usize = 3;
 /// Aviso de Windows: el Explorador ha arrancado y hay una barra de tareas nueva.
 static SHELL_BACK: LazyLock<u32> =
     // SAFETY: texto estático.
@@ -409,6 +415,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             // Windows se apaga y no espera al bucle principal: se restaura aquí mismo.
             WM_ENDSESSION if role == Role::Control as isize && wp.0 != 0 => {
                 if !offscreen() {
+                    desktop::show_icons(true);
                     let _ = taskbar::restore();
                     if snapshot::is_active() {
                         let _ = snapshot::restore();
@@ -421,6 +428,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 let _ = KillTimer(Some(hwnd), DISPLAY_TIMER);
                 push(Event::Display);
             }
+            WM_TIMER if wp.0 == SEARCH_TIMER => push(Event::Search),
             WM_TIMER => push(Event::Second),
             session::WM_RELOAD => push(Event::Reload),
             // Llegan varios seguidos: se espera a que la pantalla se asiente.
@@ -518,6 +526,21 @@ impl Ui {
         visual.SetSize(v2(w, h))?;
         visual.SetBrush(&self.c.CreateSurfaceBrushWithSurface(&surface)?)?;
         Ok(Canvas { visual, surface })
+    }
+
+    /// Un trozo de una textura como visual aparte: lo que se pinte después en ella se ve
+    /// también en él.
+    pub fn slice(&self, canvas: &Canvas, at: Vector2, size: Vector2) -> Result<SpriteVisual> {
+        let brush = self.c.CreateSurfaceBrushWithSurface(&canvas.surface)?;
+        brush.SetStretch(CompositionStretch::None)?;
+        brush.SetHorizontalAlignmentRatio(0.0)?;
+        brush.SetVerticalAlignmentRatio(0.0)?;
+        brush.SetOffset(v2(-at.x, -at.y))?;
+        let visual = self.c.CreateSpriteVisual()?;
+        visual.SetSize(size)?;
+        visual.SetOffset(v3(at.x, at.y))?;
+        visual.SetBrush(&brush)?;
+        Ok(visual)
     }
 
     pub fn draw(&self, canvas: &Canvas, f: impl FnOnce(&Pen) -> Result<()>) -> Result<()> {

@@ -59,6 +59,10 @@ pub struct Theme {
     /// Sin esta parte se ve el `wallpaper`.
     #[serde(default)]
     pub background: Option<Background>,
+    /// Si se ven los iconos que el usuario tiene en su escritorio de Windows, por encima
+    /// del fondo y por debajo de las piezas. El usuario puede cambiarlo en los ajustes.
+    #[serde(default)]
+    pub desktop_icons: bool,
     /// Lo que hay en el escritorio. Tiene que haber un dock, y solo uno.
     #[schemars(length(min = 1, max = 12))]
     pub pieces: Vec<Piece>,

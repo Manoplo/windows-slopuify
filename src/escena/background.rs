@@ -1,6 +1,9 @@
 //! El fondo vivo. Lo mueve el compositor: nuestro proceso no trabaja.
 
-use slopuify::theme::{Background as Spec, Cutout, Glow, Layer, Rgba, Stroke};
+use slopuify::{
+    desktop,
+    theme::{Background as Spec, Cutout, Glow, Layer, Rgba, Stroke},
+};
 use windows::{
     UI::Composition::{Desktop::DesktopWindowTarget, *},
     Win32::Foundation::{HWND, RECT},
@@ -17,12 +20,16 @@ const SWAY: &str = "RotationAngleInDegrees";
 pub struct Background {
     _target: DesktopWindowTarget,
     pub hwnd: HWND,
+    screen: RECT,
+    /// Si los iconos del escritorio deben verse encima, y si ya se ven.
+    icons: bool,
+    behind: bool,
     moving: Vec<(SpriteVisual, &'static str)>,
     paused: bool,
 }
 
 impl Background {
-    pub fn new(ui: &Ui, screen: RECT, spec: &Spec) -> Result<Self> {
+    pub fn new(ui: &Ui, screen: RECT, spec: &Spec, icons: bool) -> Result<Self> {
         let hwnd = create_window(Role::Plain, screen, false)?;
         let size = v2(
             (screen.right - screen.left) as f32,
@@ -51,13 +58,41 @@ impl Background {
                 Layer::Stroke(s) => stroke(ui, size, s, &layers)?,
             }
         }
-        to_back(hwnd)?;
-        Ok(Self {
+        let mut background = Self {
             _target: target,
             hwnd,
+            screen,
+            icons,
+            behind: false,
             moving,
             paused: false,
-        })
+        };
+        background.place(icons)?;
+        Ok(background)
+    }
+
+    /// Detrás de los iconos del escritorio o tapándolos.
+    pub fn place(&mut self, icons: bool) -> Result<()> {
+        self.icons = icons;
+        if icons && !offscreen() {
+            self.behind = desktop::put_behind_icons(self.hwnd, self.screen).is_ok();
+        } else if self.behind {
+            self.behind = false;
+            desktop::take_out(self.hwnd, self.screen)?;
+        }
+        // Suelto, tiene que quedar por detrás de las tarjetas.
+        if self.behind {
+            Ok(())
+        } else {
+            to_back(self.hwnd)
+        }
+    }
+
+    /// El Explorador puede no estar listo al poner el tema, o recolocar lo suyo después.
+    pub fn watch(&mut self) {
+        if self.icons && !offscreen() && !desktop::is_behind_icons(self.hwnd) {
+            self.behind = desktop::put_behind_icons(self.hwnd, self.screen).is_ok();
+        }
     }
 
     pub fn pause(&mut self, paused: bool) {

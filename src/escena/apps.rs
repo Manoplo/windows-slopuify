@@ -7,7 +7,10 @@ use windows::{
         Storage::{
             EnhancedStorage::PKEY_AppUserModel_ID, Packaging::Appx::GetApplicationUserModelId,
         },
-        System::Threading::*,
+        System::{
+            Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize},
+            Threading::*,
+        },
         UI::{
             Input::KeyboardAndMouse::*,
             Shell::{PropertiesSystem::*, *},
@@ -37,6 +40,7 @@ pub enum Own {
     Start,
     Search,
     Power,
+    Bin,
 }
 
 /// Imagen BGRA con alfa premultiplicado.
@@ -47,6 +51,8 @@ pub struct Pixels {
 
 /// Tamaño al que se piden los iconos: de sobra para el dock ampliado.
 const ICON_PX: i32 = 160;
+/// La carpeta virtual de la papelera.
+const BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
 
 impl App {
     pub fn load(target: &str) -> Result<Self> {
@@ -84,10 +90,15 @@ impl App {
             Own::Start => "Inicio",
             Own::Search => "Buscar",
             Own::Power => "Apagar",
+            Own::Bin => "Papelera",
         };
         Self {
             name: name.into(),
-            icon: None,
+            icon: match own {
+                // La de verdad: cambia según esté vacía o llena.
+                Own::Bin => Self::load(BIN).ok().and_then(|app| app.icon),
+                _ => None,
+            },
             own: Some(own),
             // No puede ser una app: los identificadores de Windows no llevan espacios.
             target: format!("slopuify {name}"),
@@ -137,8 +148,9 @@ impl Own {
     pub fn press(self) {
         match self {
             Self::Start => press_with_win(None),
-            Self::Search => press_with_win(Some(b'S')),
+            Self::Search => push(Event::ToggleSearch),
             Self::Power => push(Event::Power),
+            Self::Bin => open_bin(),
         }
     }
 }
@@ -195,6 +207,69 @@ pub fn press_with_win(letter: Option<u8>) {
     keys.push(key(VK_LWIN, true));
     // SAFETY: cada pulsación lleva su suelta en el mismo envío.
     unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
+}
+
+/// Los primeros iconos que el usuario tiene en su escritorio.
+pub fn on_desktop(count: usize) -> Vec<App> {
+    let mut found = Vec::new();
+    for folder in [&FOLDERID_Desktop, &FOLDERID_PublicDesktop] {
+        // SAFETY: Windows cede la cadena, y se libera tras copiarla.
+        let path = unsafe {
+            let Ok(path) = SHGetKnownFolderPath(folder, KF_FLAG_DEFAULT, None) else {
+                continue;
+            };
+            let text = path.to_string();
+            CoTaskMemFree(Some(path.0.cast()));
+            text
+        };
+        let files = path.ok().and_then(|p| std::fs::read_dir(p).ok());
+        let files = files.into_iter().flatten().flatten();
+        found.extend(files.map(|f| f.path().to_string_lossy().into_owned()));
+    }
+    // El único que Windows deja siempre ahí, y oculto.
+    found.retain(|f| file_name(f) != "desktop.ini");
+    found.sort_by_key(|f| file_name(f));
+    let apps = found.iter().filter_map(|f| App::load(f).ok());
+    apps.take(count).collect()
+}
+
+pub fn open_bin() {
+    if super::ui::offscreen() {
+        return;
+    }
+    let path = HSTRING::from(pins::address(BIN));
+    // SAFETY: los textos viven durante la llamada.
+    unsafe { ShellExecuteW(None, w!("open"), &path, None, None, SW_SHOWNORMAL) };
+}
+
+/// Si hay algo en la papelera.
+pub fn bin_is_full() -> bool {
+    let mut info = SHQUERYRBINFO {
+        cbSize: size_of::<SHQUERYRBINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `info` declara su tamaño.
+    let read = unsafe { SHQueryRecycleBinW(None, &mut info) };
+    read.is_ok() && info.i64NumItems > 0
+}
+
+/// Vacía la papelera. Windows pregunta antes, enseña el progreso y puede tardar: aparte,
+/// para que el dock siga vivo.
+pub fn empty_bin() {
+    if super::ui::offscreen() {
+        eprintln!("prueba: vaciar la papelera");
+        return;
+    }
+    std::thread::spawn(|| {
+        // SAFETY: COM se inicia y se cierra en este hilo.
+        unsafe {
+            let started = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let _ = SHEmptyRecycleBinW(None, None, 0);
+            if started.is_ok() {
+                CoUninitialize();
+            }
+        }
+    });
 }
 
 /// La carpeta de Windows con todas las apps instaladas, para arrastrarlas al dock.
@@ -354,12 +429,18 @@ pub fn title(hwnd: HWND) -> String {
     String::from_utf16_lossy(&b[..n as usize])
 }
 
-fn cloaked(hwnd: HWND) -> bool {
+/// El sistema la tiene oculta, aunque diga ser visible.
+pub fn cloaked(hwnd: HWND) -> bool {
     use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
     let mut v = 0u32;
     // SAFETY: el puntero y el tamaño describen el mismo u32.
     let _ = unsafe { DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&raw mut v).cast(), 4) };
     v != 0
+}
+
+/// El nombre del programa que la ha abierto, en minúsculas.
+pub fn program(hwnd: HWND) -> String {
+    file_name(&process(hwnd).0)
 }
 
 fn app_id(hwnd: HWND) -> String {

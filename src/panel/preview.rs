@@ -3,7 +3,9 @@
 
 use std::path::Path;
 
-use slopuify::theme::{Background, BarEdge, Dock, Layer, Length, Piece, Rgba, Side, Start, Theme};
+use slopuify::theme::{
+    Align, Background, BarEdge, Dock, Layer, Length, Piece, Rgba, Side, Start, TextStyle, Theme,
+};
 use windows::{
     Win32::{
         Foundation::{GENERIC_READ, RECT},
@@ -32,6 +34,9 @@ const PHOTO_MAX: u32 = 1400;
 /// Lo que no sale del tema: las apps del usuario y los datos del momento.
 pub struct Props {
     pub apps: Vec<App>,
+    pub bin: App,
+    /// Los primeros iconos del escritorio de Windows.
+    pub desktop: Vec<App>,
     pub facts: Facts,
 }
 
@@ -81,6 +86,9 @@ pub fn theme(
         (None, None) => {}
     }
     frame.draw(pen, &theme.font, |pen| {
+        if theme.desktop_icons {
+            desktop(pen, beside(screen, theme.dock(), 1.0), props)?;
+        }
         for piece in &theme.pieces {
             if let Piece::Card(c) = piece {
                 let (x, y) = card::corner(1.0, screen, c);
@@ -169,6 +177,50 @@ pub fn windows(pen: &Pen, frame: Frame, photo: Option<&IWICBitmap>, props: &Prop
     })
 }
 
+/// Una columna de iconos, como los pone Windows.
+fn desktop(pen: &Pen, area: RECT, props: &Props) -> Result<()> {
+    let (icon, across, down) = (46.0, 96.0, 104.0);
+    let style = TextStyle {
+        font: Some("Segoe UI".into()),
+        size: 14.0,
+        weight: 400,
+        italic: false,
+        color: Rgba {
+            r: 255,
+            g: 255,
+            b: 255,
+            a: 255,
+        },
+    };
+    let shadow = TextStyle {
+        color: Rgba {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 190,
+        },
+        ..style.clone()
+    };
+    for (i, app) in props.desktop.iter().enumerate() {
+        let x = area.left as f32 + 20.0 + across / 2.0;
+        let y = 64.0 + i as f32 * down;
+        if y + down > area.bottom as f32 - 120.0 {
+            break;
+        }
+        if let Some(pixels) = &app.icon {
+            pen.image(pixels, v2(x - icon / 2.0, y), icon)?;
+        }
+        let mut name: String = app.name.chars().take(11).collect();
+        if name.len() < app.name.len() {
+            name.push('…');
+        }
+        let y = y + icon + 16.0;
+        pen.write(&name, v2(x + 1.0, y + 1.0), &shadow, Align::Center)?;
+        pen.write(&name, v2(x, y), &style, Align::Center)?;
+    }
+    Ok(())
+}
+
 fn background(pen: &Pen, screen: RECT, spec: &Background) -> Result<()> {
     let (w, h) = (screen.right as f32, screen.bottom as f32);
     for layer in &spec.layers {
@@ -211,7 +263,8 @@ fn apps(pen: &Pen, screen: RECT, theme: &Theme, spec: &Dock, props: &Props) -> R
     let pitch = icons.size + icons.gap;
     let mine = dock::own_icons(spec);
     let own = mine.len();
-    let count = props.apps.len() + own;
+    let bin = spec.recycle_bin.then_some(&props.bin);
+    let count = props.apps.len() + own + bin.iter().count();
     let rest = (count as f32 * pitch).max(1.0);
 
     // Igual que en el dock de verdad: si no caben, encogen.
@@ -279,11 +332,16 @@ fn apps(pen: &Pen, screen: RECT, theme: &Theme, spec: &Dock, props: &Props) -> R
     for i in 0..count {
         let u = center + (i as f32 + 0.5 - count as f32 / 2.0) * pitch * zoom;
         let at = corner(u - side / 2.0, floor, side);
-        if i < own {
-            dock::paint_own(pen, &spec.start, mine[i], at, side)?;
+        if let Some(own) = mine.get(i) {
+            dock::paint_own(pen, &spec.start, *own, at, side)?;
             continue;
         }
-        let Some(pixels) = &props.apps[i - own].icon else {
+        let Some(pixels) = props
+            .apps
+            .get(i - own)
+            .or(bin)
+            .and_then(|a| a.icon.as_ref())
+        else {
             continue;
         };
         match &icons.print {
@@ -295,7 +353,7 @@ fn apps(pen: &Pen, screen: RECT, theme: &Theme, spec: &Dock, props: &Props) -> R
         }
     }
     // La primera app, como si estuviera abierta y delante.
-    if let Some(m) = spec.marker.as_ref().filter(|_| count > own) {
+    if let Some(m) = spec.marker.as_ref().filter(|_| !props.apps.is_empty()) {
         let u = center + (own as f32 + 0.5 - count as f32 / 2.0) * pitch * zoom;
         let long = m.front * zoom;
         let size = axis.size(long, m.thickness);

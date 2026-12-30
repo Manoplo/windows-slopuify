@@ -93,6 +93,14 @@ impl Bar {
         })
     }
 
+    /// Quita de una zona de la pantalla lo que ocupa la barra.
+    pub fn keep_clear(&self, free: &mut RECT) {
+        match self.spec.edge {
+            BarEdge::Top => free.top = free.top.max(self.body.bottom),
+            BarEdge::Bottom => free.bottom = free.bottom.min(self.body.top),
+        }
+    }
+
     pub fn show(&self, visible: bool) {
         show_window(self.hwnd, visible);
         show_window(self.input, visible);

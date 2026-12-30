@@ -168,6 +168,9 @@ pub struct Dock {
     /// cambiarlo en los ajustes.
     #[serde(default)]
     pub search: bool,
+    /// La papelera de reciclaje, al final. El usuario puede cambiarlo en los ajustes.
+    #[serde(default)]
+    pub recycle_bin: bool,
     /// Se esconde y vuelve al llevar el ratón a su borde. Escondido no reserva hueco: las
     /// ventanas maximizadas lo ocupan. El usuario puede cambiarlo en los ajustes.
     #[serde(default)]

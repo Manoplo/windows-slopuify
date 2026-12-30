@@ -49,6 +49,10 @@ pub struct Settings {
     pub start: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub search: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recycle_bin: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop_icons: Option<bool>,
 }
 
 type All = BTreeMap<String, Settings>;
@@ -90,6 +94,7 @@ pub fn save(theme: &Path, settings: &Settings) -> Result<(), String> {
 impl Settings {
     /// Deja el tema como lo quiere la persona.
     pub fn apply(&self, theme: &mut Theme) {
+        theme.desktop_icons = self.desktop_icons.unwrap_or(theme.desktop_icons);
         for bar in bars(theme) {
             bar.visible = self.bar.unwrap_or(bar.visible);
         }
@@ -97,6 +102,7 @@ impl Settings {
         dock.auto_hide = self.auto_hide.unwrap_or(dock.auto_hide);
         dock.show_start = self.start.unwrap_or(dock.show_start);
         dock.search = self.search.unwrap_or(dock.search);
+        dock.recycle_bin = self.recycle_bin.unwrap_or(dock.recycle_bin);
         let (from, k) = (dock.edge, self.icons.map_or(1.0, IconSize::factor));
         resize(dock, k);
         if let Some(to) = self.edge.filter(|to| *to != from && edge_fits(theme, *to)) {
@@ -321,10 +327,14 @@ mod tests {
             auto_hide: Some(true),
             edge: Some(Side::Left),
             icons: Some(IconSize::Large),
+            desktop_icons: Some(true),
             ..Default::default()
         };
         let json = serde_json::to_string(&s).unwrap();
-        assert_eq!(json, r#"{"autoHide":true,"edge":"left","icons":"large"}"#);
+        assert_eq!(
+            json,
+            r#"{"autoHide":true,"edge":"left","icons":"large","desktopIcons":true}"#
+        );
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), s);
         // Un ajuste de una versión posterior no estropea los demás.
         let newer = r#"{"autoHide":true,"brillo":3}"#;

@@ -3,6 +3,8 @@
 //! Todo se calcula en dos ejes que no dependen del borde: `u`, a lo largo del dock, y
 //! `v`, desde el borde de la pantalla hacia dentro. `Axis` los pasa a píxeles.
 
+use std::time::{Duration, Instant};
+
 use slopuify::theme::{
     Align, Click, Dock as Spec, DockClock, Label, Length, Rgba, Side, Start, StartIcon, StartMark,
     TextStyle, Theme,
@@ -23,7 +25,8 @@ use windows_numerics::{Vector2, Vector3};
 use super::{
     apps::{self, App, Own},
     facts::Facts,
-    shelf::Shelf,
+    search::Spot,
+    shelf::{Item, Shelf},
     ui::*,
 };
 
@@ -47,6 +50,8 @@ const LINGER: f32 = 0.5;
 const LINGER_FIRST: f32 = 2.2;
 /// Rapidez con la que se esconde y vuelve.
 const HIDE_SPEED: f32 = 13.0;
+/// Cada cuánto se mira si la papelera se ha llenado o vaciado.
+const BIN_EVERY: Duration = Duration::from_secs(4);
 
 /// Los iconos del principio que no son apps. En un dock con marca, esa marca ya hace de
 /// Inicio o de apagado.
@@ -92,6 +97,17 @@ impl Axis {
 
     pub fn vertical(&self) -> bool {
         matches!(self.edge, Side::Left | Side::Right)
+    }
+
+    /// Lo que mide la pantalla desde el borde del dock hasta el contrario.
+    fn across(&self) -> f32 {
+        let s = &self.screen;
+        let far = if self.vertical() {
+            s.right - s.left
+        } else {
+            s.bottom - s.top
+        };
+        far as f32
     }
 
     pub fn size(&self, along: f32, across: f32) -> Vector2 {
@@ -180,6 +196,11 @@ pub struct Dock {
     away: f32,
     /// Segundos que faltan para esconderse.
     linger: f32,
+    /// Hay algo abierto junto al dock: no se esconde.
+    hold: bool,
+    /// Si la papelera se dibujó llena.
+    bin_full: bool,
+    bin_seen: Instant,
 }
 
 impl Dock {
@@ -218,6 +239,14 @@ impl Dock {
             let look = Look::new(ui, &layers, &spec, axis, &app)?;
             fixed.push((app, look));
         }
+        let last = match spec.recycle_bin {
+            true => {
+                let app = App::own(Own::Bin);
+                let look = Look::new(ui, &layers, &spec, axis, &app)?;
+                Some((app, look))
+            }
+            false => None,
+        };
         if let Start::Mark(mark) = &spec.start {
             let size = axis.size(ui.px(HEAD), ui.px(spec.thickness));
             let head = ui.canvas(size.x, size.y)?;
@@ -254,7 +283,8 @@ impl Dock {
             let taken = ui.px(spec.thickness + 2.0 * spec.margin);
             reserve(hwnd, spec.edge, axis.area((0.0, axis.along), (0.0, taken)));
         }
-        let shelf = Shelf::new(spec.icons.size + spec.icons.gap, sep.space, fixed);
+        let shelf = Shelf::new(spec.icons.size + spec.icons.gap, sep.space, fixed, last);
+        let spec_bin = spec.recycle_bin;
         let mut dock = Self {
             _target: target,
             hwnd,
@@ -274,6 +304,9 @@ impl Dock {
             hidden: false,
             away: 0.0,
             linger: LINGER_FIRST,
+            hold: false,
+            bin_full: spec_bin && apps::bin_is_full(),
+            bin_seen: Instant::now(),
         };
         dock.sync(ui)?;
         dock.shelf.settle();
@@ -325,6 +358,60 @@ impl Dock {
             self.place_input()?;
         }
         Ok(changed)
+    }
+
+    /// Al llenar o vaciar la papelera cambia su icono. Devuelve si ha cambiado.
+    pub fn watch_bin(&mut self, ui: &Ui) -> Result<bool> {
+        // Preguntarlo tarda más que un fotograma: solo de vez en cuando.
+        if !self.spec.recycle_bin || self.bin_seen.elapsed() < BIN_EVERY {
+            return Ok(false);
+        }
+        self.bin_seen = Instant::now();
+        let full = apps::bin_is_full();
+        if std::mem::replace(&mut self.bin_full, full) == full {
+            return Ok(false);
+        }
+        let is_bin = |i: &&mut Item<Look>| i.app.own == Some(Own::Bin);
+        let Some(item) = self.shelf.items.iter_mut().find(is_bin) else {
+            return Ok(false);
+        };
+        let app = App::own(Own::Bin);
+        let mut look = Look::new(ui, &self.layers, &self.spec, self.axis, &app)?;
+        look.size = item.view.size;
+        look.glow = item.view.glow;
+        item.app = app;
+        std::mem::replace(&mut item.view, look).remove(&self.layers);
+        Ok(true)
+    }
+
+    pub fn hold(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.hold, on) != on
+    }
+
+    /// La pantalla sin el dock, y por dónde cae la lupa.
+    pub fn search_spot(&self) -> Spot {
+        let (center, zoom) = self.frame();
+        let (centers, _) = self.shelf.rest();
+        let lens = self
+            .shelf
+            .items
+            .iter()
+            .position(|i| i.app.own == Some(Own::Search));
+        let u = lens.map_or(center, |i| center + centers[i] * self.scale * zoom);
+        let deep = self.spec.margin * self.scale + self.thickness(zoom);
+        let free = self
+            .axis
+            .area((0.0, self.axis.along), (deep, self.axis.across()));
+        let from = if self.axis.vertical() {
+            self.axis.screen.top
+        } else {
+            self.axis.screen.left
+        };
+        Spot {
+            edge: self.spec.edge,
+            free,
+            along: from + u as i32,
+        }
     }
 
     pub fn pointer(&mut self, at: Option<(f32, f32)>) -> Result<()> {
@@ -450,7 +537,8 @@ impl Dock {
         if !self.spec.auto_hide {
             return Ok(false);
         }
-        if self.inside || self.shelf.in_use() {
+        let used = self.inside || self.hold || self.shelf.in_use();
+        if used {
             self.linger = LINGER;
         } else {
             self.linger -= dt;
@@ -474,7 +562,7 @@ impl Dock {
             Side::Bottom => (0.0, far),
         };
         self.body.SetOffset(v3(x, y))?;
-        let waiting = !hidden && !self.inside && !self.shelf.in_use();
+        let waiting = !hidden && !used;
         Ok(waiting || self.away != target)
     }
 
@@ -708,6 +796,8 @@ fn glyph(own: Own) -> &'static str {
         Own::Start => "\u{E782}",
         Own::Search => "\u{E721}",
         Own::Power => "\u{E7E8}",
+        // Solo si Windows no da su icono.
+        Own::Bin => "\u{E74D}",
     }
 }
 

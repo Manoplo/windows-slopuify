@@ -65,9 +65,7 @@
       "type": "bar",
       "edge": "top",
       "height": 38,
-      "margin": 8,
-      "sideMargin": 10,
-      "surface": { "material": "glass", "radius": 19, "shade": "#0C0E285A" },
+      "surface": { "material": "glass", "shade": "#0C0E285A" },
       "padding": 20,
       "left": [
         { "text": "✦  slopuify", "opens": "start", "style": { "size": 14, "weight": 700, "color": "#FFFFFFF5" } },

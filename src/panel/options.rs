@@ -8,7 +8,7 @@ use windows::core::Result;
 use windows_numerics::Vector2;
 
 use super::{
-    BACK, DARK, HUES, QUIET, SLATE, SLATE_LIT, TEXT, WRONG,
+    DARK, HUES, QUIET, SLATE, SLATE_LIT, TEXT, WRONG,
     grid::{HEADER, MARGIN},
     preview, solid, style, veil,
 };
@@ -21,6 +21,8 @@ const RADIUS: f32 = 22.0;
 const CAPTION: f32 = 96.0;
 const FOOT: f32 = 58.0;
 const ROW_MAX: f32 = 74.0;
+/// Cuántas opciones hay.
+const ROWS: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Act {
@@ -33,6 +35,8 @@ pub enum Act {
     Bar,
     Start,
     Search,
+    Bin,
+    DesktopIcons,
     Reset,
 }
 
@@ -73,6 +77,10 @@ pub fn change(act: Act, base: &Theme, theme: &Theme, settings: &mut Settings) {
         Act::AutoHide => settings.auto_hide = only(!now.auto_hide, was.auto_hide),
         Act::Start => settings.start = only(!now.show_start, was.show_start),
         Act::Search => settings.search = only(!now.search, was.search),
+        Act::Bin => settings.recycle_bin = only(!now.recycle_bin, was.recycle_bin),
+        Act::DesktopIcons => {
+            settings.desktop_icons = only(!theme.desktop_icons, base.desktop_icons);
+        }
         Act::Bar => {
             settings.bar = only(!settings::bar_visible(theme), settings::bar_visible(base));
         }
@@ -152,6 +160,89 @@ fn ring(pen: &Pen, at: Vector2, size: Vector2, radius: f32) -> Result<()> {
     Ok(())
 }
 
+/// Por dónde se va cada trozo al cambiar de pantalla.
+#[derive(Clone, Copy)]
+pub enum Way {
+    Left,
+    Right,
+    Up,
+    /// Se funde en su sitio.
+    Stay,
+}
+
+/// Un trozo de una pantalla, que se mueve entero.
+pub struct Part {
+    pub at: Vector2,
+    pub size: Vector2,
+    pub way: Way,
+}
+
+/// La cabecera: a un lado el título, y en la esquina el botón, que está en las dos.
+pub fn header_parts(scale: f32, width: f32) -> [Part; 3] {
+    let (button, side) = corner(scale, width);
+    let high = (HEADER * scale).round();
+    // Por fuera del botón, para que quepa su marco.
+    let edge = button.x - (4.0 * scale).round();
+    let middle = (width * 0.45).round();
+    let part = |from: f32, to: f32, way| Part {
+        at: v2(from, 0.0),
+        size: v2(to - from, high),
+        way,
+    };
+    debug_assert!(edge + side < width);
+    [
+        part(0.0, middle, Way::Left),
+        part(middle, edge, Way::Up),
+        part(edge, width, Way::Stay),
+    ]
+}
+
+/// Los trozos de la página de ajustes, en el orden en que entran. La miniatura va aparte.
+pub fn parts(scale: f32, window: Vector2) -> Vec<Part> {
+    let px = |v: f32| (v * scale).round();
+    let (at, size) = picture(scale, window);
+    let below = at.y + size.y;
+    let caption = Part {
+        at: v2(0.0, below),
+        size: v2(at.x + size.x + px(4.0), window.y - below),
+        way: Way::Left,
+    };
+    let (at, size) = card(scale, window);
+    // Cada opción por separado, y al final el botón.
+    let high = row_height(scale, size.y);
+    let top = at.y + px(10.0);
+    let row = |from: f32, to: f32| Part {
+        at: v2(at.x, from),
+        size: v2(size.x, to - from),
+        way: Way::Right,
+    };
+    let last = top + ROWS as f32 * high;
+    header_parts(scale, window.x)
+        .into_iter()
+        .chain([caption])
+        .chain((0..ROWS).map(|i| row(top + i as f32 * high, top + (i + 1) as f32 * high)))
+        .chain([row(last, at.y + size.y)])
+        .collect()
+}
+
+/// Dónde va la tarjeta con las opciones.
+pub fn card(scale: f32, window: Vector2) -> (Vector2, Vector2) {
+    let px = |v: f32| (v * scale).round();
+    let (left, small) = picture(scale, window);
+    let at = v2(left.x + small.x + px(GAP), left.y);
+    (at, v2(small.x, window.y - at.y - px(MARGIN)))
+}
+
+pub fn paint_card(pen: &Pen, size: Vector2) -> Result<()> {
+    pen.round(0.0, 0.0, size.x, size.y, pen.px(RADIUS), opaque(SLATE))
+}
+
+fn row_height(scale: f32, card: f32) -> f32 {
+    let px = |v: f32| (v * scale).round();
+    let room = card - px(10.0 + FOOT);
+    (room / ROWS as f32).min(px(ROW_MAX)).floor()
+}
+
 struct Page<'a> {
     pen: &'a Pen<'a>,
     zones: Vec<Zone>,
@@ -159,7 +250,7 @@ struct Page<'a> {
     focus: Option<Act>,
 }
 
-/// Pinta la página y devuelve lo que se puede pulsar, en el orden del tabulador.
+/// Pinta la página, sin fondo ni tarjeta, y devuelve lo que se puede pulsar, en el orden del tabulador.
 pub fn paint(
     pen: &Pen,
     window: Vector2,
@@ -173,15 +264,10 @@ pub fn paint(
         over,
         focus,
     };
-    pen.rect(0.0, 0.0, window.x, window.y, opaque(BACK))?;
     page.header(window, subject)?;
     page.caption(window, subject)?;
 
-    let (left, small) = picture(pen.scale, window);
-    let at = v2(left.x + small.x + pen.px(GAP), left.y);
-    let size = v2(small.x, window.y - at.y - pen.px(MARGIN));
-    let radius = pen.px(RADIUS);
-    pen.round(at.x, at.y, size.x, size.y, radius, opaque(SLATE))?;
+    let (at, size) = card(pen.scale, window);
     page.rows(at, size, subject)?;
     Ok(page.zones)
 }
@@ -267,8 +353,7 @@ impl Page<'_> {
         let (base, theme) = (subject.base, subject.theme);
         let dock = theme.dock();
         let pad = pen.px(PAD);
-        let room = size.y - pen.px(10.0 + FOOT);
-        let high = (room / 6.0).min(pen.px(ROW_MAX)).floor();
+        let high = row_height(pen.scale, size.y);
         let (x, wide) = (at.x + pad, size.x - 2.0 * pad);
         let mut y = at.y + pen.px(10.0);
         let mut next = || {
@@ -357,6 +442,20 @@ impl Page<'_> {
             search,
             Act::Search,
             dock.search,
+        )?;
+        self.switch(
+            next(),
+            "Papelera en el dock",
+            "Clic derecho para vaciarla",
+            Act::Bin,
+            dock.recycle_bin,
+        )?;
+        self.switch(
+            next(),
+            "Iconos del escritorio",
+            "Los que tienes en Windows, sobre el fondo",
+            Act::DesktopIcons,
+            theme.desktop_icons,
         )?;
 
         let changed = *subject.settings != Settings::default();
@@ -507,7 +606,14 @@ mod tests {
             settings.apply(&mut theme);
             change(act, &base, &theme, settings);
         };
-        for act in [Act::AutoHide, Act::Bar, Act::Start, Act::Search] {
+        for act in [
+            Act::AutoHide,
+            Act::Bar,
+            Act::Start,
+            Act::Search,
+            Act::Bin,
+            Act::DesktopIcons,
+        ] {
             press(act, &mut settings);
             assert_ne!(settings, Settings::default(), "{act:?}");
             press(act, &mut settings);

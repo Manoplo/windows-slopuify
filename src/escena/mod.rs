@@ -12,6 +12,7 @@ pub mod facts;
 mod painter;
 mod power;
 pub mod scene;
+mod search;
 mod shelf;
 pub mod themes;
 pub mod ui;
@@ -24,7 +25,7 @@ use std::{
 
 use facts::Facts;
 use scene::Scene;
-use slopuify::{session, snapshot, taskbar, titlebars};
+use slopuify::{desktop, session, snapshot, taskbar, titlebars};
 use themes::Loaded;
 use ui::*;
 use windows::{
@@ -105,6 +106,9 @@ fn run(what: &str) -> Result<(), Box<dyn Error>> {
 
     titlebars::set_active(None);
     destroy_windows();
+    if !offscreen() {
+        desktop::show_icons(true);
+    }
     // Antes que ningún mensaje: sin barra ni dock, el usuario no tendría nada.
     let bar = if taskbar::hidden_by(std::process::id()) {
         taskbar::restore()
@@ -170,6 +174,7 @@ fn stage(
     // Las piezas nacen a medio colocar: el primer fotograma ya las mueve.
     let mut moving = true;
     let mut peeking: Option<Instant> = None;
+    let mut search = search::Search::default();
     let mut last = Instant::now();
     'main: loop {
         pump();
@@ -187,6 +192,7 @@ fn stage(
                 Event::DockPress(x, y) => {
                     scene.pointer(Some((x, y)))?;
                     scene.rack().press();
+                    search.press();
                 }
                 Event::DockRelease(x, y) => {
                     scene.pointer(Some((x, y)))?;
@@ -236,11 +242,15 @@ fn stage(
                     if event == Event::Second {
                         facts.update();
                         scene.second(&ui, &facts)?;
+                        wake = scene.watch_bin(&ui)?;
                     } else {
                         facts.update_app();
                         scene.front(&ui, &facts)?;
+                        if search.is_open() {
+                            push(Event::Search);
+                        }
                     }
-                    wake = scene.sync(&ui)?;
+                    wake |= scene.sync(&ui)?;
                     // Con la barra original a la vista, el dock le deja sitio.
                     scene.cover(&match peeking {
                         Some(_) => Cover::Fullscreen,
@@ -250,16 +260,20 @@ fn stage(
                 Event::Menu => {
                     // El menú se queda esperando; los avisos se atienden al cerrarlo.
                     let target = scene.rack().target();
-                    match menu(control, &current, target.as_ref()) {
-                        Choice::Peek => {
-                            peeking = Some(Instant::now());
-                            scene.cover(&Cover::Fullscreen);
-                            taskbar::peek();
+                    if scene.rack().own() == Some(apps::Own::Bin) {
+                        bin_menu(control);
+                    } else {
+                        match menu(control, &current, target.as_ref()) {
+                            Choice::Peek => {
+                                peeking = Some(Instant::now());
+                                scene.cover(&Cover::Fullscreen);
+                                taskbar::peek();
+                            }
+                            Choice::Launch(i) => scene.rack().launch(i),
+                            Choice::Pin(i) => scene.rack().pin(i),
+                            Choice::Unpin(i) => scene.rack().unpin(i),
+                            Choice::Nothing => {}
                         }
-                        Choice::Launch(i) => scene.rack().launch(i),
-                        Choice::Pin(i) => scene.rack().pin(i),
-                        Choice::Unpin(i) => scene.rack().unpin(i),
-                        Choice::Nothing => {}
                     }
                     scene.pointer(None)?;
                     scene.sync(&ui)?;
@@ -357,6 +371,23 @@ fn stage(
                     scene.cover(&covering(screen));
                     push(Event::Second);
                     wake = true;
+                }
+                Event::ToggleSearch => {
+                    search.toggle();
+                    push(Event::Search);
+                }
+                Event::Search => {
+                    // Windows lo recoloca al abrirlo: se le sigue hasta que se cierra.
+                    let pending = search.tend(scene.search_spot());
+                    wake = scene.hold(search.is_open());
+                    // SAFETY: ventana de este hilo.
+                    unsafe {
+                        if pending {
+                            SetTimer(Some(control), SEARCH_TIMER, 30, None);
+                        } else {
+                            let _ = KillTimer(Some(control), SEARCH_TIMER);
+                        }
+                    }
                 }
                 Event::Power => {
                     power::menu(control);
@@ -471,6 +502,26 @@ unsafe fn popup(owner: HWND, menu: HMENU) -> usize {
         let picked = TrackPopupMenu(menu, flags, at.x, at.y, None, owner, None).0 as usize;
         let _ = DestroyMenu(menu);
         picked
+    }
+}
+
+fn bin_menu(owner: HWND) {
+    // SAFETY: `popup` destruye el menú; los textos son estáticos.
+    let picked = unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return };
+        let _ = AppendMenuW(menu, MF_STRING, 1, w!("Abrir la papelera"));
+        let empty = if apps::bin_is_full() {
+            MF_STRING
+        } else {
+            MF_GRAYED
+        };
+        let _ = AppendMenuW(menu, empty, 2, w!("Vaciar la papelera…"));
+        popup(owner, menu)
+    };
+    match picked {
+        1 => apps::open_bin(),
+        2 => apps::empty_bin(),
+        _ => {}
     }
 }
 
