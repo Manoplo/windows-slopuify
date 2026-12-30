@@ -3,7 +3,11 @@
 //! Solo se escribe en `HKEY_CURRENT_USER`: no hace falta ser administrador y nada
 //! afecta a otros usuarios del PC.
 
-use std::{io, path::PathBuf};
+use std::{
+    io,
+    path::PathBuf,
+    sync::{Mutex, MutexGuard, PoisonError},
+};
 
 use serde::{Deserialize, Serialize};
 use windows::{
@@ -96,8 +100,39 @@ impl RegValue {
     }
 }
 
+const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+const TRANSPARENCY: &str = "EnableTransparency";
+
+/// Quien lea o cambie las transparencias espera a que `with_transparency` las deje como
+/// estaban: si no, la copia de los ajustes del usuario podría guardar las prestadas.
+static LENT: Mutex<()> = Mutex::new(());
+
+fn wait_turn(name: &str) -> Option<MutexGuard<'static, ()>> {
+    (name == TRANSPARENCY).then(|| LENT.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+/// Hace algo con las transparencias de Windows encendidas, aunque el usuario o el tema las
+/// tengan apagadas, y las deja como estaban. No avisa a nadie: tiene que ser breve.
+pub fn with_transparency<T>(f: impl FnOnce() -> T) -> T {
+    let _turn = wait_turn(TRANSPARENCY);
+    let off = RegValue::dword(0);
+    // Sin valor, Windows las da por encendidas.
+    let lend = matches!(read(PERSONALIZE, TRANSPARENCY), Ok(Some(v)) if v == off)
+        && write(PERSONALIZE, TRANSPARENCY, Some(&RegValue::dword(1))).is_ok();
+    let result = f();
+    if lend {
+        let _ = write(PERSONALIZE, TRANSPARENCY, Some(&off));
+    }
+    result
+}
+
 /// Lee un valor de `HKEY_CURRENT_USER`. `None` significa que no existe.
 pub fn read_registry(key: &str, name: &str) -> io::Result<Option<RegValue>> {
+    let _turn = wait_turn(name);
+    read(key, name)
+}
+
+fn read(key: &str, name: &str) -> io::Result<Option<RegValue>> {
     let (key, name) = (HSTRING::from(key), HSTRING::from(name));
     let flags = RRF_RT_ANY | RRF_NOEXPAND;
     let mut kind = REG_VALUE_TYPE::default();
@@ -138,6 +173,11 @@ pub fn read_registry(key: &str, name: &str) -> io::Result<Option<RegValue>> {
 
 /// Escribe un valor en `HKEY_CURRENT_USER`, o lo borra si es `None`.
 pub fn write_registry(key: &str, name: &str, value: Option<&RegValue>) -> io::Result<()> {
+    let _turn = wait_turn(name);
+    write(key, name, value)
+}
+
+fn write(key: &str, name: &str, value: Option<&RegValue>) -> io::Result<()> {
     let (key, name) = (HSTRING::from(key), HSTRING::from(name));
     // SAFETY: el puntero y la longitud describen el mismo `Vec`.
     let status = unsafe {

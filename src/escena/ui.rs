@@ -10,7 +10,9 @@ use std::{
 };
 
 use slopuify::{
-    desktop, session, snapshot, taskbar,
+    desktop, session, snapshot,
+    system::with_transparency,
+    taskbar,
     theme::{Align, Edge, Enter, Material, Rgb, Rgba, Shadow, Side, Surface, TextStyle},
 };
 
@@ -1490,5 +1492,76 @@ impl Panel {
 pub fn ms(v: u64) -> TimeSpan {
     TimeSpan {
         duration: v as i64 * 10_000,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slopuify::system::{
+        RegValue, announce_colors, read_registry, with_transparency, write_registry,
+    };
+    use std::{thread::sleep, time::Duration};
+    use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+
+    /// Apaga un momento las transparencias de Windows y pinta en la pantalla:
+    /// `cargo test glass -- --ignored`.
+    #[test]
+    #[ignore = "cambia Windows un momento"]
+    fn glass_is_clear_even_if_transparency_was_off() -> Result<()> {
+        const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+        const NAME: &str = "EnableTransparency";
+        let _queue = start_thread()?;
+        let ui = Ui::new(Compositor::new()?, 1.0)?;
+        let show = |x: i32, w: i32, brush: &CompositionBrush| {
+            let r = RECT {
+                left: x,
+                top: 40,
+                right: x + w,
+                bottom: 100,
+            };
+            let hwnd = create_window(Role::Ghost, r, true)?;
+            let sprite = ui.c.CreateSpriteVisual()?;
+            sprite.SetSize(v2(w as f32, 60.0))?;
+            sprite.SetBrush(brush)?;
+            let root = ui.c.CreateContainerVisual()?;
+            root.Children()?.InsertAtTop(&sprite)?;
+            let target = ui.attach(hwnd, &root)?;
+            show_window(hwnd, true);
+            Ok::<_, windows::core::Error>(target)
+        };
+        let was = read_registry(KEY, NAME).unwrap();
+        let seen = (|| {
+            write_registry(KEY, NAME, Some(&RegValue::dword(0))).unwrap();
+            announce_colors();
+            sleep(Duration::from_millis(1000));
+            let color =
+                ui.c.CreateColorBrushWithColor(opaque(Rgb::new(200, 120, 60)))?;
+            let mut kept = vec![show(30, 420, &color.cast()?)?];
+            for i in 0..5 {
+                kept.push(with_transparency(|| {
+                    let glass = ui.c.CreateHostBackdropBrush()?;
+                    show(40 + 80 * i, 60, &glass.cast()?)
+                })?);
+            }
+            let off = read_registry(KEY, NAME).unwrap();
+            assert_eq!(off, Some(RegValue::dword(0)), "no se ha dejado como estaba");
+            for _ in 0..60 {
+                pump();
+                sleep(Duration::from_millis(10));
+            }
+            // SAFETY: el contexto de la pantalla se suelta al acabar.
+            Ok::<_, windows::core::Error>(unsafe {
+                let dc = GetDC(None);
+                let seen = [0, 1, 2, 3, 4].map(|i| GetPixel(dc, 70 + 80 * i, 70).0);
+                ReleaseDC(None, dc);
+                seen
+            })
+        })();
+        write_registry(KEY, NAME, was.as_ref()).unwrap();
+        announce_colors();
+        destroy_windows();
+        assert_eq!(seen?, [0x003C_78C8; 5]);
+        Ok(())
     }
 }

@@ -2,6 +2,7 @@
 
 use slopuify::{
     desktop,
+    system::with_transparency,
     theme::{Dock as DockSpec, Length, Piece, Side, Theme},
 };
 use windows::{Win32::Foundation::RECT, core::Result};
@@ -66,6 +67,16 @@ impl Scene {
     }
 
     fn build(ui: &mut Ui, screen: RECT, theme: &Theme, kept: Option<Background>) -> Result<Self> {
+        if !offscreen() && theme.materials.values().any(|m| m.blur) {
+            // Los colores de Windows llegan después que las piezas. Si el cristal nace con
+            // las transparencias apagadas, se queda en negro aunque luego se enciendan.
+            with_transparency(|| Self::mount(ui, screen, theme, kept))
+        } else {
+            Self::mount(ui, screen, theme, kept)
+        }
+    }
+
+    fn mount(ui: &mut Ui, screen: RECT, theme: &Theme, kept: Option<Background>) -> Result<Self> {
         ui.font = theme.font.clone();
         let ui = &*ui;
         let area = beside(screen, theme.dock(), ui.scale);
