@@ -5,7 +5,7 @@
 mod grid;
 mod loading;
 mod options;
-mod preview;
+pub mod preview;
 
 use std::{
     cell::RefCell,
@@ -19,6 +19,7 @@ use slopuify::{
     settings::{self, Settings},
     snapshot,
     theme::{Align, Rgb, Rgba, TextStyle, Theme},
+    themes,
 };
 use windows::{
     UI::{
@@ -51,7 +52,6 @@ use crate::escena::{
     apps::{self, App, Own, Pixels},
     complain,
     facts::Facts,
-    themes,
     ui::*,
 };
 use grid::{HEADER, MARGIN, Pane};
@@ -1256,6 +1256,7 @@ impl Panel {
                 size: pane.size,
                 top: pane.clear_top(),
                 bottom: pane.clear_bottom() - strip,
+                wide: preview::DESKTOP,
             };
             self.ui.draw(picture, |pen| {
                 let shape = pen.polygon(&pane.corners, &pane.radii)?;

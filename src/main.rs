@@ -12,8 +12,17 @@ fn main() {
     if slopuify::session::ran_as_guardian() {
         return;
     }
-    match std::env::args().nth(1) {
-        Some(theme) => escena::main(&theme),
-        None => panel::main(),
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        [] => panel::main(),
+        // Lo pide `slop preview`, que recoge la salida.
+        ["--preview", theme, image] => {
+            if let Err(why) = panel::preview::save(theme.as_ref(), image.as_ref()) {
+                eprintln!("{why}");
+                std::process::exit(1);
+            }
+        }
+        [theme, ..] => escena::main(theme),
     }
 }

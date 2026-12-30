@@ -2,6 +2,7 @@
   "$schema": "../theme.schema.json",
   "version": 2,
   "name": "Claudeslop",
+  "description": "Papel recortado y tinta sobre crema, como un collage de mesa de editor, con terracota de acento.",
   "wallpaper": "wallpaper.png",
   "windows": {
     "mode": "light",

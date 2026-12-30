@@ -7,17 +7,21 @@ use slopuify::theme::{
     Align, Background, BarEdge, Dock, Layer, Length, Piece, Rgba, Side, Start, TextStyle, Theme,
 };
 use windows::{
+    UI::Composition::Compositor,
     Win32::{
         Foundation::{GENERIC_READ, RECT},
         Graphics::Imaging::*,
-        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+        System::{
+            Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+            Ole::OleInitialize,
+        },
     },
     core::{HSTRING, Result},
 };
 use windows_numerics::Vector2;
 
 use crate::escena::{
-    apps::App,
+    apps::{App, Own},
     bar, card,
     dock::{self, Axis},
     facts::Facts,
@@ -27,7 +31,7 @@ use crate::escena::{
 
 /// Ancho del escritorio imaginario. Menos que una pantalla real: así, encogido, el
 /// texto todavía se distingue.
-const DESKTOP: f32 = 1500.0;
+pub const DESKTOP: f32 = 1500.0;
 /// Un fondo más grande que esto no se aprecia en la miniatura.
 const PHOTO_MAX: u32 = 1400;
 
@@ -47,18 +51,20 @@ pub struct Frame {
     pub size: Vector2,
     pub top: f32,
     pub bottom: f32,
+    /// Ancho del escritorio que representa.
+    pub wide: f32,
 }
 
 impl Frame {
     fn zoom(&self) -> f32 {
-        self.size.x / DESKTOP
+        self.size.x / self.wide
     }
 
     fn desktop(&self) -> RECT {
         RECT {
             left: 0,
             top: 0,
-            right: DESKTOP as i32,
+            right: self.wide as i32,
             bottom: ((self.bottom - self.top) / self.zoom()) as i32,
         }
     }
@@ -160,7 +166,7 @@ pub fn windows(pen: &Pen, frame: Frame, photo: Option<&IWICBitmap>, props: &Prop
         let screen = frame.desktop();
         let y = screen.bottom as f32 - high + (high - icon) / 2.0;
         let long = (props.apps.len() + 1) as f32 * pitch;
-        let mut x = (DESKTOP - long + pitch - icon) / 2.0;
+        let mut x = (frame.wide - long + pitch - icon) / 2.0;
         for i in 0..4 {
             let (side, step) = (icon * 0.43, icon * 0.48);
             let (dx, dy) = ((i % 2) as f32 * step, (i / 2) as f32 * step);
@@ -370,6 +376,59 @@ fn apps(pen: &Pen, screen: RECT, theme: &Theme, spec: &Dock, props: &Props) -> R
         pen.round(at.x, at.y, size.x, size.y, radius, m.color.into())?;
     }
     Ok(())
+}
+
+/// Guarda en un PNG cómo queda un tema a 1920×1080, para `slop preview`. Con apps que hay en
+/// cualquier Windows: quien pide la imagen no tiene por qué saber cuáles usa la persona.
+pub fn save(file: &Path, image: &Path) -> std::result::Result<(), String> {
+    let spec = Theme::load(file).map_err(|e| e.to_string())?;
+    let why = |e: windows::core::Error| format!("no se pudo dibujar: {}", e.message());
+    let _queue = start_thread().map_err(why)?;
+    // SAFETY: una vez, en este hilo; se cierra con el proceso.
+    unsafe { OleInitialize(None) }.map_err(why)?;
+    let photo_file = spec
+        .wallpaper_path(file.parent().unwrap_or(Path::new(".")))
+        .map_err(|e| e.to_string())?
+        .filter(|_| spec.background.is_none());
+    let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let sample: Vec<App> = [
+        "explorer.exe",
+        r"System32\cmd.exe",
+        r"System32\Taskmgr.exe",
+        "regedit.exe",
+        r"System32\mmc.exe",
+        r"System32\charmap.exe",
+        r"System32\cleanmgr.exe",
+    ]
+    .iter()
+    .filter_map(|app| App::load(&format!(r"{windir}\{app}")).ok())
+    .collect();
+    let mut facts = Facts::default();
+    facts.update_sample();
+    // El uso de CPU se mide entre dos lecturas.
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    facts.update_sample();
+    let props = Props {
+        desktop: Vec::new(),
+        apps: sample,
+        bin: App::own(Own::Bin),
+        facts,
+    };
+    let size = v2(1920.0, 1080.0);
+    let frame = Frame {
+        size,
+        top: 0.0,
+        bottom: size.y,
+        wide: size.x,
+    };
+    let draw = || {
+        let photo = photo_file.map(|f| photo(&f)).transpose()?;
+        let ui = Ui::new(Compositor::new()?, 1.0)?;
+        ui.save(size, image, |pen| {
+            theme(pen, frame, &spec, photo.as_ref(), &props)
+        })
+    };
+    draw().map_err(why)
 }
 
 /// Abre una imagen y la deja en memoria, encogida si hace falta.

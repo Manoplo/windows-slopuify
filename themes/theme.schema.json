@@ -1629,6 +1629,16 @@
       ],
       "description": "Sin esta parte se ve el `wallpaper`."
     },
+    "description": {
+      "default": null,
+      "description": "La temática en una frase. No se ve en la app: sale en `slop themes`, para que quien\ncree otro tema no lo repita.",
+      "maxLength": 200,
+      "minLength": 1,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "desktopIcons": {
       "default": false,
       "description": "Si se ven los iconos que el usuario tiene en su escritorio de Windows, por encima\ndel fondo y por debajo de las piezas. El usuario puede cambiarlo en los ajustes.",

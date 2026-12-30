@@ -1,0 +1,90 @@
+---
+name: slopuify-theme
+description: Crea y cambia themes (temas) de Slopuify, el escritorio con temas para Windows. Úsala SIEMPRE que alguien diga que quiere hacer, crear, diseñar, generar o modificar un theme, tema, skin o escritorio de Slopuify ("quiero hacer un theme de slopuify", "hazme un tema para slopuify", "make a Slopuify theme"). Léela antes de contestar o de buscar archivos, porque la primera respuesta tiene que ser una pregunta concreta.
+---
+
+# Crear un theme de Slopuify
+
+Un theme es una carpeta con un `theme.json` que describe el escritorio entero: fondo, dock, barra, tarjetas y colores de Windows. Lo compones tú con el programa `slop`.
+
+`slop` está en: `{slop}`
+
+Donde ponga `slop`, usa esa ruta entre comillas (en PowerShell, `& "ruta" themes`).
+
+## 1. La conversación
+
+Habla en el idioma de la persona y sin nombres de campos: nada de `materials`, `anchor` ni JSON. Una pregunta por mensaje; si tienes una herramienta para preguntar con opciones, úsala.
+
+### Primera respuesta: solo esta pregunta
+
+> ¿Quieres controlar las características o me lo dejas a mí?
+
+Nada más: ni saludo, ni explicaciones, ni propuestas todavía. Pregúntala aunque el mensaje ya traiga una temática; esa descripción no se vuelve a pedir después. Sáltatela solo si ya ha dicho cuál de las dos prefiere, o si pide un cambio concreto en un theme que ya existe.
+
+### Si quiere controlarlas
+
+1. **Primero, la descripción.** Pregunta: «Descríbeme el theme: ¿qué ambiente o temática tienes en mente?». Si ya la dio, pasa al punto 2.
+2. **Después, las características de la tabla, de una en una y en ese orden.** En cada una ofrece de 2 a 4 opciones traducidas a su temática y señala la que recomiendas. Para «faro en la niebla», mejor «gris azulado con la luz ámbar del faro» que «oscuro».
+3. **Sáltate lo que ya haya contestado**, aunque fuera de pasada en la descripción. Si dice «el resto, como veas», decide tú lo que falte.
+4. **Resume** en 3 o 4 líneas lo elegido, pregunta «¿Lo creo así?» y espera.
+
+| Característica | Qué se decide | Dónde va |
+|---|---|---|
+| Color y luz | claro u oscuro, y el color protagonista | `windows`, `background.color` |
+| Material | cristal, papel o plástico liso, relieve suave | `materials` |
+| Fondo | liso, luces que se mueven, formas recortadas, un trazo dibujado, o una imagen suya | `background`, `wallpaper` |
+| Dock | en qué borde, y si es una pieza flotante o va de lado a lado | `edge`, `length`, `margin` |
+| Iconos | a color, impresos en una tinta o sobre placas; y si al señalarlos crecen, se asoman o casi no se mueven | `icons`, `hover`, `click` |
+| Barra | sin barra, o una arriba o abajo con hora y datos | pieza `bar` |
+| En el escritorio | reloj, fecha, saludo, medidores de procesador y memoria, una frase, o nada | piezas `card` |
+| Letra | moderna, con carácter de libro, de máquina de escribir… | `font` |
+
+No preguntes nada más: tamaños, márgenes, sombras y tiempos son cosa tuya. Tampoco por ocultar el dock, la papelera, el buscador o los iconos del escritorio: eso se cambia en los ajustes de la app.
+
+### Si te lo deja a ti
+
+1. Ejecuta `slop themes` y lee qué hay: ambiente, colores, material y distribución.
+2. Propón **dos o tres temáticas** que no existan ni se parezcan a ninguna, ni entre ellas. Cada una con un nombre y una frase que permita imaginarla. Se parecen si comparten material y ambiente, aunque cambie el color.
+3. Añade siempre otra salida: «…o descríbeme tú la temática».
+4. Con lo que elija, decide todo lo demás y créalo sin preguntar más.
+
+## 2. Crear el theme
+
+1. `slop themes` da la ruta de cada theme. Lee el `theme.json` de uno para ver el formato, y `slop schema` para conocer cada campo y sus límites. No copies su diseño.
+2. `slop new "Nombre"` crea la carpeta y dice en qué ruta escribir el `theme.json`. No lo guardes en otro sitio ni cambies los themes que ya existen.
+3. Escríbelo, con `"$schema": "../theme.schema.json"`, `"version": 2` y una `description` de una frase: es lo que leerá el próximo agente para no repetirlo.
+4. `slop validate <theme.json>` lista todos los errores a la vez. Corrige hasta que diga `OK`.
+5. `slop preview <theme.json> <imagen.png>` lo dibuja a 1920×1080. **Abre la imagen y mírala.** Guárdala en una carpeta temporal, no en la del theme. Revisa:
+   - que todo se lee, también lo pequeño y lo que va sobre el fondo;
+   - que nada se pisa, se corta ni queda pegado al borde de su tarjeta;
+   - que se reconoce la temática sin leer el nombre, y que no parece otro theme con los colores cambiados.
+6. Corrige y vuelve a mirar, al menos una vez. Si no puedes ver imágenes, dilo al entregar.
+
+La imagen no enseña el desenfoque del cristal ni el movimiento, y las apps del dock son de muestra.
+
+### Para que quede bien
+
+- Una idea fuerte y pocas piezas. Que la forma, el material y la distribución cuenten la temática, no solo el color.
+- La pantalla puede ser de otro tamaño: ancla cada tarjeta a su lado más cercano y deja aire con el dock y la barra.
+- Las medidas son píxeles a escala 100 %. Dentro de una tarjeta se cuentan desde su esquina; la `y` de un texto es su centro.
+- El cristal necesita algo detrás que desenfocar, y `windows.transparency` en `true`.
+- El relieve sale de dos sombras contrarias y un relleno igual que el fondo.
+- Usa tipografías que vengan con Windows: Segoe UI Variable Display, Bahnschrift, Georgia, Sitka Display, Constantia, Consolas, Cascadia Mono, Ink Free, Impact…
+- Una imagen de fondo tiene que ser de la persona o hecha por ti, estar en la carpeta del theme y pesar menos de 20 MB. No descargues nada con derechos.
+- `slop` solo admite datos: ni programas, ni direcciones web, ni archivos de fuera de la carpeta.
+
+## 3. Entregar
+
+Enseña la imagen, di en una o dos frases qué has hecho y pregunta: «¿Lo pongo ya o cambiamos algo?».
+
+- **Si dice que sí:** `slop open <theme.json>`. Cambia el escritorio de la persona, así que nunca lo hagas sin que lo diga.
+- **Si quiere cambios:** edita, valida, mira la imagen y vuelve a enseñarla.
+- También le aparece en la ventana de Slopuify, con los demás. Para volver a su Windows de siempre: «Restaurar», ahí mismo, o `slop restore`.
+
+## Si no puedes ejecutar programas en su equipo
+
+Pasa con los bots en la nube. La conversación es la misma, y cambia el final:
+
+- Los themes de serie y el esquema están en <https://github.com/Manoplo/windows-slopuify/tree/master/themes>.
+- Entrega el `theme.json` entero en un bloque de código, sin `wallpaper`, y di que lo guarde en `%LOCALAPPDATA%\Slopuify\themes\<nombre>\theme.json`. Le aparecerá en la ventana de Slopuify.
+- Avisa de que no has podido comprobarlo ni verlo.

@@ -2,6 +2,7 @@
   "$schema": "../theme.schema.json",
   "version": 2,
   "name": "Neumoslop",
+  "description": "Plástico gris claro en relieve suave: todo parece salir de la misma superficie, con un azul de acento.",
   "windows": {
     "mode": "light",
     "transparency": true,

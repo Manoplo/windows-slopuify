@@ -14,7 +14,6 @@ mod power;
 pub mod scene;
 mod search;
 mod shelf;
-pub mod themes;
 pub mod ui;
 
 use std::{
@@ -26,8 +25,13 @@ use std::{
 
 use facts::Facts;
 use scene::Scene;
-use slopuify::{desktop, session, snapshot, system::data_file, taskbar, titlebars};
-use themes::Loaded;
+use slopuify::{
+    desktop, session, snapshot,
+    system::data_file,
+    taskbar,
+    themes::{self, Loaded},
+    titlebars,
+};
 use ui::*;
 use windows::{
     UI::Composition::Compositor,
