@@ -899,12 +899,68 @@ impl Pen<'_> {
         unsafe { self.dc.DrawGeometry(shape, brush, thick, None) };
     }
 
+    /// Lo que mide el borde de una forma.
+    pub fn perimeter(&self, shape: &ID2D1Geometry) -> Result<f32> {
+        // SAFETY: solo se lee.
+        unsafe { shape.ComputeLength(None, 0.25) }
+    }
+
+    /// El punto del borde que está a `long` de su principio.
+    pub fn along(&self, shape: &ID2D1Geometry, long: f32) -> Result<Vector2> {
+        let mut at = Vector2::default();
+        // SAFETY: `at` es local.
+        unsafe { shape.ComputePointAtLength(long, None, 0.25, Some(&mut at), None)? };
+        Ok(at)
+    }
+
+    /// Un tramo del borde de una forma cerrada: `long` desde `from`, aunque pase por donde
+    /// empieza. `around` es lo que mide entero.
+    pub fn stretch(
+        &self,
+        shape: &ID2D1Geometry,
+        brush: &ID2D1Brush,
+        thick: f32,
+        around: f32,
+        from: f32,
+        long: f32,
+    ) -> Result<()> {
+        // Una raya y un hueco que juntos dan justo la vuelta. Se miden en grosores.
+        let dashes = [long / thick, (around - long).max(0.0) / thick];
+        let style = D2D1_STROKE_STYLE_PROPERTIES {
+            lineJoin: D2D1_LINE_JOIN_ROUND,
+            miterLimit: 1.0,
+            dashStyle: D2D1_DASH_STYLE_CUSTOM,
+            dashOffset: (-from).rem_euclid(around) / thick,
+            ..Default::default()
+        };
+        // SAFETY: todo vive durante las llamadas.
+        unsafe {
+            let factory = self.d2d.GetFactory()?;
+            let style = factory.CreateStrokeStyle(&style, Some(&dashes))?;
+            self.dc.DrawGeometry(shape, brush, thick, &style);
+        }
+        Ok(())
+    }
+
     /// Solo la sombra de una forma, difuminada y en su sitio.
     fn cast_shadow(&self, shape: &ID2D1Geometry, shadow: &Shadow) -> Result<()> {
         let k = self.scale;
-        // La forma se graba aparte: el difuminado necesita una imagen entera. El compositor
-        // difumina con esta misma desviación.
-        let deviation = shadow.blur * k / 3.0;
+        // El compositor difumina con esta misma desviación.
+        let by = v2(shadow.offset_x * k, shadow.offset_y * k);
+        self.blurred(shadow.blur * k / 3.0, by, |pen| {
+            pen.fill(shape, &pen.ink(shadow.color.into())?);
+            Ok(())
+        })
+    }
+
+    /// Lo que pinte `f`, difuminado y apartado `by`.
+    pub fn blurred(
+        &self,
+        deviation: f32,
+        by: Vector2,
+        f: impl FnOnce(&Pen) -> Result<()>,
+    ) -> Result<()> {
+        // Se graba aparte: el difuminado necesita una imagen entera.
         // SAFETY: la grabación se cierra antes de usarla y todo sale del mismo dispositivo.
         unsafe {
             let side = self
@@ -913,10 +969,14 @@ impl Pen<'_> {
             let tape = side.CreateCommandList()?;
             side.SetTarget(&tape);
             side.BeginDraw();
-            let ink = side.CreateSolidColorBrush(&color_f(shadow.color.into()), None)?;
-            side.FillGeometry(shape, &ink, None);
+            let drawn = f(&Pen {
+                dc: &side,
+                base: Matrix3x2::identity(),
+                ..*self
+            });
             side.EndDraw(None, None)?;
             tape.Close()?;
+            drawn?;
 
             let blur = self.dc.CreateEffect(&CLSID_D2D1GaussianBlur)?;
             blur.SetInput(0, &tape, true);
@@ -927,7 +987,7 @@ impl Pen<'_> {
             )?;
             self.dc.DrawImage(
                 &blur.GetOutput()?,
-                Some(&v2(shadow.offset_x * k, shadow.offset_y * k)),
+                Some(&by),
                 None,
                 D2D1_INTERPOLATION_MODE_LINEAR,
                 D2D1_COMPOSITE_MODE_SOURCE_OVER,

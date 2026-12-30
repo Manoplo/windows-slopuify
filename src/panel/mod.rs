@@ -3,6 +3,7 @@
 //! La escena vive en otro proceso, así que cerrar el panel no quita el tema.
 
 mod grid;
+mod loading;
 mod options;
 mod preview;
 
@@ -66,6 +67,10 @@ const SIZE: (f32, f32) = (1080.0, 780.0);
 const SIZE_MIN: (f32, f32) = (760.0, 560.0);
 /// Franja con el nombre, al pie de cada hoja.
 const STRIP: f32 = 54.0;
+/// Lo que se separa el texto del zócalo de los lados.
+const PAD: f32 = 22.0;
+/// Lo que puede salirse de la hoja la luz de su borde.
+const HALO: f32 = 24.0;
 /// Las apps que caben en una miniatura sin apretarse.
 const APPS_MAX: usize = 7;
 const DESKTOP_MAX: usize = 6;
@@ -308,6 +313,14 @@ struct Tile {
     cover: Canvas,
 }
 
+/// Lo que se mueve encima de la hoja que se está poniendo. Va aparte: así no hay que
+/// repintar la hoja en cada fotograma.
+struct Light {
+    tile: usize,
+    canvas: Canvas,
+    since: Instant,
+}
+
 enum Busy {
     No,
     /// Con el aviso de si la escena no ha podido recibirlo.
@@ -337,8 +350,7 @@ struct Panel {
     current: Option<PathBuf>,
     themed: bool,
     busy: Busy,
-    /// Desde cuándo gira lo que está ocupado.
-    spun: Instant,
+    light: Option<Light>,
     /// Desde cuándo está la escena poniendo un tema, lo haya pedido quien lo haya pedido.
     loading: Option<Instant>,
     /// Si las hojas se pintaron apagadas la última vez.
@@ -566,22 +578,6 @@ fn stamps() -> Vec<(PathBuf, Option<SystemTime>)> {
         .collect()
 }
 
-/// El logo en trazo blanco: se va dibujando y vuelve a empezar, en bucle.
-fn spinner(turn: f32) -> String {
-    let draw = (turn * 0.9).fract() * 1.25 * 3200.0;
-    let mut svg = String::from(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1200" width="1200" height="1200"><g fill="none" stroke="#FFFFFF" stroke-width="60" stroke-linecap="round" stroke-linejoin="round">"##,
-    );
-    for d in LOGO
-        .split(" d=\"")
-        .skip(1)
-        .filter_map(|s| s.split('"').next())
-    {
-        svg += &format!(r##"<path d="{d}" stroke-dasharray="{draw:.1} 100000"/>"##);
-    }
-    svg + "</g></svg>"
-}
-
 impl Panel {
     fn new(hwnd: HWND) -> Result<Self> {
         let mut ui = Ui::new(Compositor::new()?, scale_of(hwnd))?;
@@ -623,7 +619,7 @@ impl Panel {
             current: session::current_theme(),
             themed: session::is_themed(),
             busy: Busy::No,
-            spun: Instant::now(),
+            light: None,
             loading: None,
             dimmed: false,
             options: None,
@@ -774,6 +770,8 @@ impl Panel {
         }
         self.scroll_to(self.scroll)?;
         self.paint_pictures()?;
+        // Con las hojas nuevas, la luz se vuelve a poner desde cero.
+        self.light = None;
         self.paint_state()?;
         self.leaving = None;
         if let Some(o) = &self.options {
@@ -825,6 +823,77 @@ impl Panel {
         Ok(())
     }
 
+    /// Enciende la luz de la hoja que se está poniendo, o la quita si ya no hay ninguna.
+    fn light_up(&mut self) -> Result<()> {
+        let busy = self.tiles.iter().position(|t| self.is_busy(&t.offer));
+        if self.light.as_ref().map(|l| l.tile) == busy {
+            return Ok(());
+        }
+        if let Some(old) = self.light.take() {
+            // SAFETY: ventana de este hilo; si no hay temporizador, solo falla.
+            let _ = unsafe { KillTimer(Some(self.hwnd), SPIN) };
+            // Si han cambiado las hojas, ya no está ahí.
+            if let Some(tile) = self.tiles.get(old.tile) {
+                let _ = tile.root.Children()?.Remove(&old.canvas.visual);
+            }
+        }
+        let Some(i) = busy else {
+            return Ok(());
+        };
+        let (tile, room) = (&self.tiles[i], self.ui.px(HALO));
+        let size = tile.pane.size;
+        let canvas = self.ui.canvas(size.x + 2.0 * room, size.y + 2.0 * room)?;
+        canvas.visual.SetOffset(v3(-room, -room))?;
+        tile.root.Children()?.InsertAtTop(&canvas.visual)?;
+        self.light = Some(Light {
+            tile: i,
+            canvas,
+            since: Instant::now(),
+        });
+        self.spin()?;
+        if animations() {
+            // SAFETY: ventana de este hilo.
+            unsafe { SetTimer(Some(self.hwnd), SPIN, 10, None) };
+        }
+        Ok(())
+    }
+
+    /// Un fotograma de la luz y del logo de espera.
+    fn spin(&self) -> Result<()> {
+        let Some(light) = &self.light else {
+            // SAFETY: ventana de este hilo; si no hay temporizador, solo falla.
+            let _ = unsafe { KillTimer(Some(self.hwnd), SPIN) };
+            return Ok(());
+        };
+        let Some(tile) = self.tiles.get(light.tile) else {
+            return Ok(());
+        };
+        let (pane, hues) = (&tile.pane, HUES[light.tile % 4].map(opaque));
+        let state = self.state(&tile.offer);
+        self.ui.draw(&light.canvas, |pen| {
+            let room = pen.px(HALO);
+            let corners = pane.corners.map(|p| v2(p.x + room, p.y + room));
+            let shape = pen.polygon(&corners, &pane.radii)?;
+            let size = v2(pane.size.x + 2.0 * room, pane.size.y + 2.0 * room);
+            let seconds = if animations() {
+                let seconds = light.since.elapsed().as_secs_f32();
+                loading::light(pen, &shape, size, &hues, seconds)?;
+                seconds
+            } else {
+                loading::glow(pen, &shape, size, &hues)?;
+                loading::STILL
+            };
+            // A la izquierda de «Poniendo…».
+            let (right, side) = (pane.size.x - pen.px(PAD), pen.px(34.0));
+            let wide = pen.measure(state, &style(14.0, 600, TEXT))?;
+            let at = v2(
+                room + right - wide - pen.px(10.0) - side,
+                room + pane.floor(right) - (pen.px(STRIP) + side) / 2.0,
+            );
+            loading::logo(pen, at, side, seconds)
+        })
+    }
+
     /// Mueve los trozos de una pantalla a su hueco o hacia su lado, uno detrás de otro.
     /// Salen desde donde estén: se puede volver a mitad de camino.
     fn glide(&self, pieces: &[Piece], show: bool) -> Result<()> {
@@ -858,16 +927,6 @@ impl Panel {
     }
 
     /// Quita de en medio la pantalla que se ha ido.
-    /// Repinta la hoja que se está poniendo; cuando ya no hay ninguna, para.
-    fn spin(&self) -> Result<()> {
-        let Some(i) = self.tiles.iter().position(|t| self.is_busy(&t.offer)) else {
-            // SAFETY: ventana de este hilo; si no hay temporizador, solo falla.
-            let _ = unsafe { KillTimer(Some(self.hwnd), SPIN) };
-            return Ok(());
-        };
-        self.paint_cover(i)
-    }
-
     fn settle(&mut self) -> Result<()> {
         // SAFETY: ventana de este hilo; si no hay temporizador, solo falla.
         let _ = unsafe { KillTimer(Some(self.hwnd), SETTLE) };
@@ -1244,9 +1303,10 @@ impl Panel {
     }
 
     /// Lo que cambia al usarla: cabecera, nombres y bordes.
-    fn paint_state(&self) -> Result<()> {
+    fn paint_state(&mut self) -> Result<()> {
         self.paint_header()?;
-        (0..self.tiles.len()).try_for_each(|i| self.paint_cover(i))
+        (0..self.tiles.len()).try_for_each(|i| self.paint_cover(i))?;
+        self.light_up()
     }
 
     fn paint_header(&self) -> Result<()> {
@@ -1275,6 +1335,18 @@ impl Panel {
         })
     }
 
+    fn state(&self, offer: &Offer) -> &'static str {
+        match (offer, self.is_busy(offer), self.is_current(offer)) {
+            (Offer::Broken(..), ..) => "No se puede poner",
+            (Offer::Theme(_), true, _) => "Poniendo…",
+            (Offer::Theme(_), _, true) => "Puesto",
+            (Offer::Theme(_), ..) => "Poner",
+            (Offer::Windows(_), true, _) => "Restaurando…",
+            (Offer::Windows(_), _, true) => "Sin tema",
+            (Offer::Windows(_), ..) => "Restaurar",
+        }
+    }
+
     fn paint_cover(&self, i: usize) -> Result<()> {
         let Some(tile) = self.tiles.get(i) else {
             return self.paint_header();
@@ -1282,47 +1354,25 @@ impl Panel {
         let Tile {
             offer, pane, cover, ..
         } = tile;
-        let (current, busy) = (self.is_current(offer), self.is_busy(offer));
+        let busy = self.is_busy(offer);
+        // Hasta que no acaba de ponerse, no está puesto.
+        let current = self.is_current(offer) && !busy;
         // Apagada: mientras se pone otro tema, no se puede pulsar.
         let off = self.locked() && !busy;
         tile.root.SetOpacity(if off { 0.4 } else { 1.0 })?;
         let lit = self.over == Some(i) && !current && self.can_use(offer);
-        let (name, state) = match offer {
-            Offer::Theme(r) => (
-                r.theme.name.as_str(),
-                match (busy, current) {
-                    (true, _) => "Poniendo…",
-                    (_, true) => "Puesto",
-                    _ => "Poner",
-                },
-            ),
-            Offer::Broken(folder, _) => (folder.as_str(), "No se puede poner"),
-            Offer::Windows(_) => (
-                "Tu Windows",
-                match (busy, current) {
-                    (true, _) => "Restaurando…",
-                    (_, true) => "Sin tema",
-                    _ => "Restaurar",
-                },
-            ),
+        let name = match offer {
+            Offer::Theme(r) => r.theme.name.as_str(),
+            Offer::Broken(folder, _) => folder.as_str(),
+            Offer::Windows(_) => "Tu Windows",
         };
+        let state = self.state(offer);
         let hues = HUES[i % 4].map(opaque);
-        let turn = self.spun.elapsed().as_secs_f32();
         self.ui.draw(cover, |pen| {
             let shape = pen.polygon(&pane.corners, &pane.radii)?;
             let strip = pen.px(STRIP);
             let w = pane.size.x;
             let rainbow = pen.gradient(v2(0.0, 0.0), pane.size, &hues)?;
-            // Mientras se pone, el degradado da vueltas alrededor de la hoja.
-            let spin = if busy {
-                let (half, a) = (pane.size.x.max(pane.size.y) / 2.0, turn * 2.4);
-                let c = v2(pane.size.x / 2.0, pane.size.y / 2.0);
-                let d = v2(a.cos() * half, a.sin() * half);
-                let colors = [hues[0], hues[1], hues[2], hues[0]];
-                Some(pen.gradient(v2(c.x - d.x, c.y - d.y), v2(c.x + d.x, c.y + d.y), &colors)?)
-            } else {
-                None
-            };
             pen.clipped(&shape, || {
                 // Paralela al corte, como si la hoja tuviera un zócalo.
                 let foot = [
@@ -1340,9 +1390,9 @@ impl Panel {
                     pen.fill(&foot, &pen.ink(opaque(slate))?);
                 }
                 // La mitad de fuera de la línea la quita el recorte.
-                let (brush, thick) = match (self.focus == Some(i), current || lit || busy) {
+                let (brush, thick) = match (self.focus == Some(i), current || lit) {
                     (true, _) => (pen.ink(opaque(TEXT))?, 7.0),
-                    (_, true) => (spin.unwrap_or(rainbow), 5.0),
+                    (_, true) => (rainbow, 5.0),
                     _ => (pen.ink(veil(0x24))?, 2.0),
                 };
                 pen.outline(&shape, &brush, pen.px(thick));
@@ -1354,16 +1404,10 @@ impl Panel {
                 (_, true) => (TEXT, TEXT),
                 _ => (TEXT, QUIET),
             };
-            let pad = pen.px(22.0);
+            let pad = pen.px(PAD);
             pen.write(name, at(pad), &style(18.0, 600, title), Align::Left)?;
             let label = style(14.0, 600, word);
             let wide = pen.write(state, at(w - pad), &label, Align::Right)?;
-            if busy {
-                let side = pen.px(34.0);
-                let left = w - pad - wide - pen.px(10.0) - side;
-                let top = at(w - pad).y - side / 2.0;
-                pen.svg(&spinner(turn), LOGO_SIDE, v2(left, top), side)?;
-            }
             if current {
                 let mut tick = label;
                 tick.font = Some("Segoe Fluent Icons".into());
@@ -1457,7 +1501,6 @@ impl Panel {
                     }
                 });
                 self.busy = Busy::Opening(r.file.clone(), Instant::now(), why);
-                unsafe { SetTimer(Some(self.hwnd), SPIN, 40, None) };
             }
             Offer::Windows(_) => {
                 // Tarda un par de segundos: aparte, para que la ventana siga viva.
@@ -1471,7 +1514,6 @@ impl Panel {
                     };
                 });
                 self.busy = Busy::Restoring(result);
-                unsafe { SetTimer(Some(self.hwnd), SPIN, 40, None) };
             }
             Offer::Broken(..) => {}
         }

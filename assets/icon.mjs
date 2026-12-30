@@ -1,4 +1,4 @@
-// Dibuja el logo y lo guarda como `logo.svg` y `slopuify.ico`.
+// Dibuja el logo y lo guarda como `logo.svg`, `slopuify.ico` y `loading.svg` (el de espera).
 // Uso, solo si se cambia el dibujo: node assets/icon.mjs   (usa Edge para rasterizar)
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -103,6 +103,52 @@ function svg({ gap = 0, edge = true, lobes = true } = {}) {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${SIDE} ${SIDE}" width="${SIDE}" height="${SIDE}">\n<defs>\n${defs.join("\n")}\n</defs>\n${body.join("\n")}\n</svg>\n`;
 }
 
+// El logo en trazos: se dibuja y se desdibuja, sin parar. En un navegador se anima solo; el
+// panel lee de aquí las líneas, el grosor y los tiempos (`src/panel/loading.rs`).
+const LINE = 58, CYCLE = 1.8, STAGGER = 0.1;
+
+// Las hojas de la S llevan su lóbulo como una muesca en el canto que da a la cruz: un solo
+// trazo por hoja. Es más pequeña que en el logo, para que no se pegue al borde.
+const NOTCHES = { topLeft: { side: 1, c: [470, 505], r: 105 }, bottomRight: { side: 3, c: [724, 696], r: 105 } };
+
+/// El contorno de una hoja como puntos muy seguidos: así se sabe también cuánto mide.
+function trace({ at, r }, notch) {
+  const points = at.flatMap((p, i) => {
+    const near = (q) => lerp(p, q, r[i] / Math.hypot(q[0] - p[0], q[1] - p[1]));
+    const [a, b] = [near(at[(i + 3) % 4]), near(at[(i + 1) % 4])];
+    const corner = Array.from({ length: 9 }, (_, k) => lerp(lerp(a, p, k / 8), lerp(p, b, k / 8), k / 8));
+    if (notch?.side !== i) return corner;
+    // El canto es vertical: del primer cruce con el círculo al segundo, rodeándolo por dentro.
+    const { c, r: radius } = notch;
+    const open = Math.acos((p[0] - c[0]) / radius * Math.sign(p[0] - c[0]));
+    const start = p[0] > c[0] ? -open : Math.PI - open;
+    const turn = 2 * Math.PI - 2 * open;
+    const arc = Array.from({ length: 41 }, (_, k) => start - turn * k / 40);
+    return [...corner, ...arc.map((v) => [c[0] + radius * Math.cos(v), c[1] + radius * Math.sin(v)])];
+  });
+  const long = points.reduce((sum, p, i) => {
+    const q = points[(i + 1) % points.length];
+    return sum + Math.hypot(q[0] - p[0], q[1] - p[1]);
+  }, 0);
+  return { d: "M" + points.map((p) => p.map(n)).join("L") + "Z", long };
+}
+
+function loading() {
+  const lines = Object.entries(PANES).map(([name, pane]) => trace(inset(pane, LINE / 2), NOTCHES[name]));
+  // Escondida, la línea se aparta también lo que sobresale su punta redonda.
+  const paths = lines.map(({ d, long }, i) =>
+    `<path style="--long:${n(long)}px;animation-delay:${n(i * STAGGER * 100) / 100}s" d="${d}"/>`);
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${SIDE} ${SIDE}" width="${SIDE}" height="${SIDE}" fill="none" stroke="#FFFFFF" stroke-width="${LINE}" stroke-linecap="round" stroke-linejoin="round">
+<style>
+path { --out: calc(var(--long) + ${LINE}px); stroke-dasharray: var(--long) calc(var(--long) + ${2 * LINE}px); animation: loading ${CYCLE}s ease-in-out infinite both }
+@keyframes loading { from { stroke-dashoffset: var(--out) } 42%, 62% { stroke-dashoffset: 0 } to { stroke-dashoffset: calc(-1 * var(--out)) } }
+@media (prefers-reduced-motion: reduce) { path { animation: none } }
+</style>
+${paths.join("\n")}
+</svg>
+`;
+}
+
 const variant = (size) =>
   size <= 20 ? svg({ gap: 14, edge: false, lobes: false })
   : size <= 32 ? svg({ gap: 6, edge: false })
@@ -153,5 +199,6 @@ images.forEach(({ size, data }, i) => {
 });
 const here = (name) => new URL(name, import.meta.url);
 writeFileSync(here("logo.svg"), svg());
+writeFileSync(here("loading.svg"), loading());
 writeFileSync(here("slopuify.ico"), Buffer.concat([head, ...images.map((i) => i.data)]));
-console.log(`logo.svg y slopuify.ico (${images.map((i) => i.size).join(", ")} px)`);
+console.log(`logo.svg, loading.svg y slopuify.ico (${images.map((i) => i.size).join(", ")} px)`);
