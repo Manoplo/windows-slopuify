@@ -114,6 +114,8 @@ const HUES: [[Rgb; 3]; 4] = [
 
 const WATCH: usize = 1;
 const SETTLE: usize = 2;
+/// Mientras se pone un tema: el logo y el borde de su hoja van dando vueltas.
+const SPIN: usize = 3;
 const WM_RESTORED: u32 = WM_APP + 1;
 const WM_FOUND: u32 = WM_APP + 2;
 
@@ -335,6 +337,8 @@ struct Panel {
     current: Option<PathBuf>,
     themed: bool,
     busy: Busy,
+    /// Desde cuándo gira lo que está ocupado.
+    spun: Instant,
     /// Desde cuándo está la escena poniendo un tema, lo haya pedido quien lo haya pedido.
     loading: Option<Instant>,
     /// Si las hojas se pintaron apagadas la última vez.
@@ -562,6 +566,22 @@ fn stamps() -> Vec<(PathBuf, Option<SystemTime>)> {
         .collect()
 }
 
+/// El logo en trazo blanco: se va dibujando y vuelve a empezar, en bucle.
+fn spinner(turn: f32) -> String {
+    let draw = (turn * 0.9).fract() * 1.25 * 3200.0;
+    let mut svg = String::from(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1200" width="1200" height="1200"><g fill="none" stroke="#FFFFFF" stroke-width="60" stroke-linecap="round" stroke-linejoin="round">"##,
+    );
+    for d in LOGO
+        .split(" d=\"")
+        .skip(1)
+        .filter_map(|s| s.split('"').next())
+    {
+        svg += &format!(r##"<path d="{d}" stroke-dasharray="{draw:.1} 100000"/>"##);
+    }
+    svg + "</g></svg>"
+}
+
 impl Panel {
     fn new(hwnd: HWND) -> Result<Self> {
         let mut ui = Ui::new(Compositor::new()?, scale_of(hwnd))?;
@@ -603,6 +623,7 @@ impl Panel {
             current: session::current_theme(),
             themed: session::is_themed(),
             busy: Busy::No,
+            spun: Instant::now(),
             loading: None,
             dimmed: false,
             options: None,
@@ -837,6 +858,16 @@ impl Panel {
     }
 
     /// Quita de en medio la pantalla que se ha ido.
+    /// Repinta la hoja que se está poniendo; cuando ya no hay ninguna, para.
+    fn spin(&self) -> Result<()> {
+        let Some(i) = self.tiles.iter().position(|t| self.is_busy(&t.offer)) else {
+            // SAFETY: ventana de este hilo; si no hay temporizador, solo falla.
+            let _ = unsafe { KillTimer(Some(self.hwnd), SPIN) };
+            return Ok(());
+        };
+        self.paint_cover(i)
+    }
+
     fn settle(&mut self) -> Result<()> {
         // SAFETY: ventana de este hilo; si no hay temporizador, solo falla.
         let _ = unsafe { KillTimer(Some(self.hwnd), SETTLE) };
@@ -1276,11 +1307,22 @@ impl Panel {
             ),
         };
         let hues = HUES[i % 4].map(opaque);
+        let turn = self.spun.elapsed().as_secs_f32();
         self.ui.draw(cover, |pen| {
             let shape = pen.polygon(&pane.corners, &pane.radii)?;
             let strip = pen.px(STRIP);
             let w = pane.size.x;
             let rainbow = pen.gradient(v2(0.0, 0.0), pane.size, &hues)?;
+            // Mientras se pone, el degradado da vueltas alrededor de la hoja.
+            let spin = if busy {
+                let (half, a) = (pane.size.x.max(pane.size.y) / 2.0, turn * 2.4);
+                let c = v2(pane.size.x / 2.0, pane.size.y / 2.0);
+                let d = v2(a.cos() * half, a.sin() * half);
+                let colors = [hues[0], hues[1], hues[2], hues[0]];
+                Some(pen.gradient(v2(c.x - d.x, c.y - d.y), v2(c.x + d.x, c.y + d.y), &colors)?)
+            } else {
+                None
+            };
             pen.clipped(&shape, || {
                 // Paralela al corte, como si la hoja tuviera un zócalo.
                 let foot = [
@@ -1300,7 +1342,7 @@ impl Panel {
                 // La mitad de fuera de la línea la quita el recorte.
                 let (brush, thick) = match (self.focus == Some(i), current || lit || busy) {
                     (true, _) => (pen.ink(opaque(TEXT))?, 7.0),
-                    (_, true) => (rainbow, 5.0),
+                    (_, true) => (spin.unwrap_or(rainbow), 5.0),
                     _ => (pen.ink(veil(0x24))?, 2.0),
                 };
                 pen.outline(&shape, &brush, pen.px(thick));
@@ -1316,6 +1358,12 @@ impl Panel {
             pen.write(name, at(pad), &style(18.0, 600, title), Align::Left)?;
             let label = style(14.0, 600, word);
             let wide = pen.write(state, at(w - pad), &label, Align::Right)?;
+            if busy {
+                let side = pen.px(34.0);
+                let left = w - pad - wide - pen.px(10.0) - side;
+                let top = at(w - pad).y - side / 2.0;
+                pen.svg(&spinner(turn), LOGO_SIDE, v2(left, top), side)?;
+            }
             if current {
                 let mut tick = label;
                 tick.font = Some("Segoe Fluent Icons".into());
@@ -1409,6 +1457,7 @@ impl Panel {
                     }
                 });
                 self.busy = Busy::Opening(r.file.clone(), Instant::now(), why);
+                unsafe { SetTimer(Some(self.hwnd), SPIN, 40, None) };
             }
             Offer::Windows(_) => {
                 // Tarda un par de segundos: aparte, para que la ventana siga viva.
@@ -1422,6 +1471,7 @@ impl Panel {
                     };
                 });
                 self.busy = Busy::Restoring(result);
+                unsafe { SetTimer(Some(self.hwnd), SPIN, 40, None) };
             }
             Offer::Broken(..) => {}
         }
@@ -1759,6 +1809,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_KEYDOWN => with(|p| p.key(VIRTUAL_KEY(wp.0 as u16))),
             WM_ACTIVATE if wp.0 & 0xFFFF != 0 => with(|p| p.refresh()),
             WM_TIMER if wp.0 == SETTLE => with(|p| p.settle()),
+            WM_TIMER if wp.0 == SPIN => with(|p| p.spin()),
             WM_TIMER if !IsIconic(hwnd).as_bool() => with(|p| p.watch()),
             WM_RESTORED => with(|p| p.watch()),
             WM_FOUND => with(|p| p.collect()),
