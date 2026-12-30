@@ -10,9 +10,7 @@ use std::{
 };
 
 use slopuify::{
-    desktop, session, snapshot,
-    system::with_transparency,
-    taskbar,
+    desktop, session, snapshot, taskbar,
     theme::{Align, Edge, Enter, Material, Rgb, Rgba, Shadow, Side, Surface, TextStyle},
 };
 
