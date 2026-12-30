@@ -5,14 +5,21 @@ use std::{
     fs, io,
     os::windows::{ffi::OsStrExt, process::CommandExt},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     time::{Duration, UNIX_EPOCH},
 };
 
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WAIT_TIMEOUT, WPARAM},
-        System::{DataExchange::COPYDATASTRUCT, Threading::*},
+        Foundation::{
+            CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, HWND, LPARAM,
+            SetHandleInformation, WAIT_TIMEOUT, WPARAM,
+        },
+        System::{
+            Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE},
+            DataExchange::COPYDATASTRUCT,
+            Threading::*,
+        },
         UI::WindowsAndMessaging::{
             FindWindowW, GetPropW, GetWindowThreadProcessId, PostMessageW, RemovePropW,
             SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetPropW, WM_APP, WM_CLOSE, WM_COPYDATA,
@@ -121,9 +128,19 @@ fn app() -> Option<HWND> {
     unsafe { FindWindowW(CLASS, title()) }.ok()
 }
 
+/// El programa que abre ventanas. La CLI es otro y no sabe montar una escena: es el que
+/// tiene al lado.
+pub fn app_exe() -> io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    if exe.file_stem().is_some_and(|n| n == "slop") {
+        return Ok(exe.with_file_name("slopuify.exe"));
+    }
+    Ok(exe)
+}
+
 /// El `.exe` tal como está ahora en el disco: cambia al actualizarlo.
 fn build() -> Option<usize> {
-    let file = fs::metadata(std::env::current_exe().ok()?).ok()?;
+    let file = fs::metadata(app_exe().ok()?).ok()?;
     let since = file.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
     // Impar: la marca no puede ser cero.
     Some((since.as_nanos() as usize ^ file.len() as usize) | 1)
@@ -177,11 +194,7 @@ pub fn bin_changed() {
 pub fn open_theme(file: &Path) -> Result<(), String> {
     retire_outdated()?;
     let Some(window) = app() else {
-        return Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
-            .arg(file)
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| format!("no se pudo abrir la escena: {e}"));
+        return start_scene(file).map_err(|e| format!("no se pudo abrir la escena: {e}"));
     };
     let path: Vec<u16> = file.as_os_str().encode_wide().collect();
     let data = COPYDATASTRUCT {
@@ -205,6 +218,33 @@ pub fn open_theme(file: &Path) -> Result<(), String> {
         return Err("la escena no responde; prueba a restaurar Windows".into());
     }
     Ok(())
+}
+
+/// Abre la escena desligada de quien la pide: si ha sido un agente desde su terminal, tiene
+/// que seguir ahí cuando este acabe, y no tenerlo esperando.
+fn start_scene(file: &Path) -> io::Result<()> {
+    let exe = app_exe()?;
+    // SAFETY: solo se evita que el proceso nuevo herede la salida de este.
+    unsafe {
+        for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            if let Ok(handle) = GetStdHandle(which) {
+                let _ = SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0));
+            }
+        }
+    }
+    let start = |flags: PROCESS_CREATION_FLAGS| {
+        Command::new(&exe)
+            .arg(file)
+            .current_dir(exe.parent().unwrap_or(Path::new(".")))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(flags.0)
+            .spawn()
+            .map(|_| ())
+    };
+    // Algunas terminales no dejan salir de su grupo de procesos.
+    start(CREATE_BREAKAWAY_FROM_JOB).or_else(|_| start(PROCESS_CREATION_FLAGS(0)))
 }
 
 /// La escena avisa de que está poniendo un tema, hasta que Windows tiene sus colores.

@@ -5,7 +5,7 @@ use std::{
     collections::VecDeque,
     mem::ManuallyDrop,
     os::windows::ffi::OsStringExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::LazyLock,
 };
 
@@ -32,9 +32,10 @@ use windows::{
             DirectWrite::*,
             Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute},
             Dxgi::{Common::DXGI_FORMAT_B8G8R8A8_UNORM, IDXGIDevice},
-            Imaging::IWICBitmap,
+            Imaging::*,
         },
         System::{
+            Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
             DataExchange::COPYDATASTRUCT,
             LibraryLoader::GetModuleHandleW,
             WinRT::{Composition::*, *},
@@ -571,6 +572,79 @@ impl Ui {
             });
             interop.EndDraw()?;
             result
+        }
+    }
+
+    /// Como `draw`, pero en un archivo PNG.
+    pub fn save(
+        &self,
+        size: Vector2,
+        file: &Path,
+        f: impl FnOnce(&Pen) -> Result<()>,
+    ) -> Result<()> {
+        let (w, h) = (size.x as u32, size.y as u32);
+        // SAFETY: todo sale del mismo dispositivo, y los píxeles se copian antes de soltarlos.
+        unsafe {
+            let dc = self
+                .d2d
+                .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            let bitmap = |options| {
+                let like = D2D1_BITMAP_PROPERTIES1 {
+                    pixelFormat: D2D1_PIXEL_FORMAT {
+                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    },
+                    dpiX: 96.0,
+                    dpiY: 96.0,
+                    bitmapOptions: options,
+                    ..Default::default()
+                };
+                let size = D2D_SIZE_U {
+                    width: w,
+                    height: h,
+                };
+                dc.CreateBitmap(size, None, 0, &like)
+            };
+            let canvas = bitmap(D2D1_BITMAP_OPTIONS_TARGET)?;
+            dc.SetTarget(&canvas);
+            dc.BeginDraw();
+            dc.Clear(Some(&color_f(opaque(Rgb::new(0, 0, 0)))));
+            dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            let drawn = f(&Pen {
+                dc: &dc,
+                text: &self.text,
+                d2d: &self.d2d,
+                font: &self.font,
+                scale: self.scale,
+                base: Matrix3x2::identity(),
+            });
+            dc.EndDraw(None, None)?;
+            drawn?;
+
+            let copy = bitmap(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW)?;
+            copy.CopyFromBitmap(None, &canvas, None)?;
+            let map = copy.Map(D2D1_MAP_OPTIONS_READ)?;
+            let pixels = std::slice::from_raw_parts(map.bits, (map.pitch * h) as usize).to_vec();
+            copy.Unmap()?;
+
+            let wic: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+            let stream = wic.CreateStream()?;
+            stream.InitializeFromFilename(&HSTRING::from(file), GENERIC_WRITE.0)?;
+            let encoder = wic.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+            encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
+            let mut page = None;
+            encoder.CreateNewFrame(&mut page, std::ptr::null_mut())?;
+            let page = page.expect("fotograma creado");
+            page.Initialize(None)?;
+            page.SetSize(w, h)?;
+            // Sin transparencia: el fondo del tema lo cubre todo.
+            page.SetPixelFormat(&mut { GUID_WICPixelFormat32bppBGR })?;
+            let line =
+                wic.CreateBitmapFromMemory(w, h, &GUID_WICPixelFormat32bppBGR, map.pitch, &pixels)?;
+            page.WriteSource(&line, std::ptr::null())?;
+            page.Commit()?;
+            encoder.Commit()
         }
     }
 

@@ -2,21 +2,29 @@
 //! escribir bien en la terminal, y aquí la salida es lo importante.
 
 use std::{
+    fs,
     path::Path,
-    process::ExitCode,
+    process::{Command, ExitCode},
     thread::sleep,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use slopuify::{
-    pins, session, snapshot, taskbar,
+    pins, session, skill, snapshot, taskbar,
     theme::{Theme, schema_json},
+    themes::{self, Loaded},
 };
 
 const HELP: &str = "\
 slop: herramientas para temas de Slopuify
 
+  slop guide                   cómo crear un tema: léela antes de hacer uno
+  slop themes                  lista los temas que hay y cómo es cada uno
+  slop new <nombre>            prepara la carpeta de un tema nuevo
   slop validate <theme.json>   comprueba un tema y lista todos sus errores
+  slop preview <theme.json> <imagen.png>   dibuja el tema en una imagen
+  slop open <tema>             lo pone, como al pulsarlo en la ventana
+  slop skill install|remove    enseña a los agentes de este equipo a crear temas
   slop apply <theme.json>      aplica el tema a Windows, guardando antes lo que había
   slop restore                 cierra Slopuify y deja Windows como estaba
   slop dock                    lista las apps del dock
@@ -38,6 +46,23 @@ fn main() -> ExitCode {
         ["validate", path] => Theme::load(Path::new(path))
             .map(|theme| println!("OK: {}", theme.name))
             .map_err(|e| e.to_string()),
+        ["guide"] => skill::guide().map(|text| print!("{text}")),
+        ["skill", "install"] => skill::install().map(|files| {
+            println!("Instalada. Abre una sesión nueva del agente y di: «quiero hacer un theme de slopuify»");
+            files.iter().for_each(|f| println!("  {}", f.display()));
+        }),
+        ["skill", "remove"] => skill::remove().map(|files| match files.as_slice() {
+            [] => println!("No estaba instalada."),
+            files => files.iter().for_each(|f| println!("quitada: {}", f.display())),
+        }),
+        ["themes"] => {
+            list();
+            Ok(())
+        }
+        ["new", name] => themes::create(name)
+            .map(|file| println!("Escribe el tema en:\n{}", file.display())),
+        ["preview", theme, image] => preview(theme, image),
+        ["open", theme] => open(theme),
         ["apply", path] => Theme::load(Path::new(path))
             .map_err(|e| e.to_string())
             .and_then(|theme| snapshot::apply(Path::new(path), &theme))
@@ -53,7 +78,7 @@ fn main() -> ExitCode {
             print!("{}", schema_json());
             Ok(())
         }
-        ["schema", path] => std::fs::write(path, schema_json())
+        ["schema", path] => fs::write(path, schema_json())
             .map_err(|e| format!("no se pudo escribir {path}: {e}")),
         ["help" | "--help" | "-h"] => {
             println!("{HELP}");
@@ -72,6 +97,56 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn list() {
+    for file in themes::all() {
+        match Theme::load(&file) {
+            Ok(theme) => println!("{}\n{}", theme.name, themes::describe(&theme)),
+            Err(_) => println!("{} (con errores)", themes::folder(&file)),
+        }
+        println!("Archivo: {}\n", file.display());
+    }
+}
+
+/// Lo dibuja la app, que es la que sabe: aquí solo se le pide.
+fn preview(theme: &str, image: &str) -> Result<(), String> {
+    let theme = Loaded::find(theme)?.file;
+    let image = std::path::absolute(image).map_err(|e| e.to_string())?;
+    let exe = session::app_exe().map_err(|e| e.to_string())?;
+    // La hora de los archivos puede ir un poco por detrás.
+    let before = SystemTime::now() - Duration::from_secs(1);
+    let done = Command::new(&exe)
+        .arg("--preview")
+        .args([&theme, &image])
+        .output()
+        .map_err(|e| format!("no se pudo abrir {}: {e}", exe.display()))?;
+    if !done.status.success() {
+        return Err(String::from_utf8_lossy(&done.stderr).trim().into());
+    }
+    let saved = fs::metadata(&image).and_then(|m| m.modified());
+    if !saved.is_ok_and(|at| at >= before) {
+        return Err(format!(
+            "{} no la ha dibujado: ¿es de otra versión?",
+            exe.display()
+        ));
+    }
+    println!("imagen guardada: {}", image.display());
+    Ok(())
+}
+
+fn open(theme: &str) -> Result<(), String> {
+    let theme = Loaded::find(theme)?;
+    session::open_theme(&theme.file)?;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(20) {
+        sleep(Duration::from_millis(200));
+        if session::current_theme().as_ref() == Some(&theme.file) && !session::is_busy() {
+            println!("puesto: {}", theme.theme.name);
+            return Ok(());
+        }
+    }
+    Err("el tema no ha llegado a ponerse; mira si Slopuify enseña algún aviso".into())
 }
 
 fn hide_for(secs: u64) -> Result<(), String> {

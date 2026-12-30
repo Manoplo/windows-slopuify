@@ -2,6 +2,7 @@
   "$schema": "../theme.schema.json",
   "version": 2,
   "name": "Macslop",
+  "description": "Cristal translúcido sobre luces de colores que flotan en una noche violeta.",
   "wallpaper": "wallpaper.jpg",
   "windows": {
     "mode": "dark",

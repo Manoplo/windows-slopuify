@@ -105,7 +105,7 @@ function svg({ gap = 0, edge = true, lobes = true } = {}) {
 
 // El logo en trazos: se dibuja y se desdibuja, sin parar. En un navegador se anima solo; el
 // panel lee de aquí las líneas, el grosor y los tiempos (`src/panel/loading.rs`).
-const LINE = 58, CYCLE = 1.8, STAGGER = 0.1;
+const LINE = 40, CYCLE = 1.8, STAGGER = 0.1;
 
 // Las hojas de la S llevan su lóbulo como una muesca en el canto que da a la cruz: un solo
 // trazo por hoja. Es más pequeña que en el logo, para que no se pegue al borde.

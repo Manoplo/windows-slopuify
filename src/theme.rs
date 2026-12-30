@@ -43,6 +43,11 @@ pub struct Theme {
     /// Nombre visible del tema.
     #[schemars(length(min = 1, max = 40))]
     pub name: String,
+    /// La temática en una frase. No se ve en la app: sale en `slop themes`, para que quien
+    /// cree otro tema no lo repita.
+    #[schemars(length(min = 1, max = 200))]
+    #[serde(default)]
+    pub description: Option<String>,
     /// Imagen de fondo, dentro de la carpeta del tema. Opcional.
     #[schemars(length(min = 1, max = 200))]
     #[serde(default)]

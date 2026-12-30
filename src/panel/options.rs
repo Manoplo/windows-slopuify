@@ -146,6 +146,7 @@ pub fn paint_picture(
             size,
             top: 0.0,
             bottom: size.y,
+            wide: preview::DESKTOP,
         })?;
         pen.outline(&shape, &pen.ink(veil(0x24))?, pen.px(2.0));
         Ok(())
