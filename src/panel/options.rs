@@ -2,7 +2,7 @@
 
 use slopuify::{
     settings::{self, IconSize, Settings},
-    theme::{Align, Side, Theme},
+    theme::{Align, Side, TextStyle, Theme},
 };
 use windows::core::Result;
 use windows_numerics::Vector2;
@@ -12,7 +12,7 @@ use super::{
     grid::{HEADER, MARGIN},
     preview, solid, style, veil,
 };
-use crate::escena::ui::*;
+use crate::escena::{apps::Pixels, ui::*};
 
 const GAP: f32 = 14.0;
 const PAD: f32 = 24.0;
@@ -22,7 +22,10 @@ const CAPTION: f32 = 96.0;
 const FOOT: f32 = 58.0;
 const ROW_MAX: f32 = 74.0;
 /// Cuántas opciones hay.
-const ROWS: usize = 8;
+const ROWS: usize = 9;
+/// La lista de apps: lo que ocupan su cabecera y cada fila.
+const TOP: f32 = 76.0;
+const CHOICE: f32 = 54.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Act {
@@ -38,6 +41,11 @@ pub enum Act {
     Bin,
     DesktopIcons,
     Reset,
+    /// Entrar en la lista de apps, y volver.
+    Apps,
+    AppsBack,
+    /// Poner o quitar la app de esa fila.
+    App(usize),
 }
 
 /// Una zona que se puede pulsar.
@@ -66,6 +74,8 @@ pub struct Subject<'a> {
     /// Si hay más temas a los que pasar.
     pub several: bool,
     pub problem: Option<&'a str>,
+    /// Cuántas apps hay en el dock.
+    pub apps: usize,
 }
 
 /// Cambia un ajuste. Lo que coincide con el tema no se guarda: así, si su autor lo cambia,
@@ -87,7 +97,7 @@ pub fn change(act: Act, base: &Theme, theme: &Theme, settings: &mut Settings) {
         Act::Edge(edge) => settings.edge = (edge != was.edge).then_some(edge),
         Act::Icons(size) => settings.icons = (size != IconSize::Medium).then_some(size),
         Act::Reset => *settings = Settings::default(),
-        Act::Back | Act::Step(_) => {}
+        Act::Back | Act::Step(_) | Act::Apps | Act::AppsBack | Act::App(_) => {}
     }
 }
 
@@ -197,7 +207,8 @@ pub fn header_parts(scale: f32, width: f32) -> [Part; 3] {
     ]
 }
 
-/// Los trozos de la página de ajustes, en el orden en que entran. La miniatura va aparte.
+/// Los trozos de la página de ajustes que rodean a la tarjeta, en el orden en que entran.
+/// La miniatura va aparte.
 pub fn parts(scale: f32, window: Vector2) -> Vec<Part> {
     let px = |v: f32| (v * scale).round();
     let (at, size) = picture(scale, window);
@@ -207,6 +218,15 @@ pub fn parts(scale: f32, window: Vector2) -> Vec<Part> {
         size: v2(at.x + size.x + px(4.0), window.y - below),
         way: Way::Left,
     };
+    header_parts(scale, window.x)
+        .into_iter()
+        .chain([caption])
+        .collect()
+}
+
+/// Los trozos de dentro de la tarjeta.
+pub fn row_parts(scale: f32, window: Vector2) -> Vec<Part> {
+    let px = |v: f32| (v * scale).round();
     let (at, size) = card(scale, window);
     // Cada opción por separado, y al final el botón.
     let high = row_height(scale, size.y);
@@ -217,10 +237,8 @@ pub fn parts(scale: f32, window: Vector2) -> Vec<Part> {
         way: Way::Right,
     };
     let last = top + ROWS as f32 * high;
-    header_parts(scale, window.x)
-        .into_iter()
-        .chain([caption])
-        .chain((0..ROWS).map(|i| row(top + i as f32 * high, top + (i + 1) as f32 * high)))
+    (0..ROWS)
+        .map(|i| row(top + i as f32 * high, top + (i + 1) as f32 * high))
         .chain([row(last, at.y + size.y)])
         .collect()
 }
@@ -409,6 +427,29 @@ impl Page<'_> {
             pen.round(corner.x, corner.y, side, side, side * 0.28, color)?;
         }
 
+        let count = match subject.apps {
+            0 => "Ninguna elegida".into(),
+            1 => "1 elegida".into(),
+            n => format!("{n} elegidas"),
+        };
+        let row = next();
+        self.words(row, "Elegir aplicaciones del dock", &count, true)?;
+        let (at_row, size_row) = row;
+        let side = pen.px(34.0);
+        let lit = self.lit(Act::Apps);
+        let corner = v2(
+            at_row.x + size_row.x - side,
+            (at_row.y + (size_row.y - side) / 2.0).round(),
+        );
+        let shade = veil(if lit { 0x30 } else { 0x16 });
+        pen.round(corner.x, corner.y, side, side, pen.px(10.0), shade)?;
+        if self.focus == Some(Act::Apps) {
+            ring(pen, corner, v2(side, side), 10.0)?;
+        }
+        let middle = v2(corner.x + side / 2.0, corner.y + side / 2.0);
+        pen.write("\u{E76C}", middle, &symbols(14.0, TEXT), Align::Center)?;
+        self.zone(at_row, size_row, Act::Apps);
+
         let row = next();
         if settings::has_bar(base) {
             let on = settings::bar_visible(theme);
@@ -565,6 +606,179 @@ impl Page<'_> {
             self.button(corner, v2(w, h), act, on)?;
         }
         Ok(v2(x + w / 2.0, corner.y + h / 2.0))
+    }
+}
+
+/// Una app de la lista.
+pub struct Choice {
+    pub name: String,
+    pub target: String,
+    pub icon: Option<Pixels>,
+    pub on: bool,
+}
+
+/// La lista de apps, tal como hay que pintarla.
+pub struct Picker<'a> {
+    /// Ocupa toda la tarjeta.
+    pub size: Vector2,
+    pub rows: &'a [Choice],
+    pub scroll: f32,
+    pub loading: bool,
+}
+
+/// Alto de lo que se ve de la lista, y de la lista entera.
+pub fn list_heights(scale: f32, card: f32, count: usize) -> (f32, f32) {
+    let px = |v: f32| (v * scale).round();
+    (card - px(TOP) - px(12.0), count as f32 * px(CHOICE))
+}
+
+/// Lo que hay que desplazar la lista para que se vea entera esa fila.
+pub fn scroll_for(scale: f32, card: f32, scroll: f32, row: usize) -> f32 {
+    let high = (CHOICE * scale).round();
+    let (view, _) = list_heights(scale, card, 0);
+    let top = row as f32 * high;
+    scroll.max(top + high - view).min(top)
+}
+
+/// Los trozos de la lista: su cabecera y las filas. Desde la esquina de la tarjeta.
+pub fn picker_parts(scale: f32, card: Vector2) -> [Part; 2] {
+    let top = (TOP * scale).round();
+    let part = |from: f32, to: f32| Part {
+        at: v2(0.0, from),
+        size: v2(card.x, to - from),
+        way: Way::Right,
+    };
+    [part(0.0, top), part(top, card.y)]
+}
+
+/// Pinta la lista y devuelve lo que se puede pulsar, desde la esquina `at` de la tarjeta.
+pub fn paint_picker(
+    pen: &Pen,
+    at: Vector2,
+    picker: &Picker,
+    over: Option<Act>,
+    focus: Option<Act>,
+) -> Result<Vec<Zone>> {
+    let mut page = Page {
+        pen,
+        zones: Vec::new(),
+        over,
+        focus,
+    };
+    page.picker(picker)?;
+    for zone in &mut page.zones {
+        zone.at = v2(zone.at.x + at.x, zone.at.y + at.y);
+    }
+    Ok(page.zones)
+}
+
+/// El texto, cortado con puntos suspensivos si no cabe.
+fn fit(pen: &Pen, text: &str, style: &TextStyle, width: f32) -> Result<String> {
+    if pen.measure(text, style)? <= width {
+        return Ok(text.into());
+    }
+    let mut short: String = text.into();
+    while short.pop().is_some() {
+        let tried = format!("{}…", short.trim_end());
+        if pen.measure(&tried, style)? <= width {
+            return Ok(tried);
+        }
+    }
+    Ok(String::new())
+}
+
+impl Page<'_> {
+    fn picker(&mut self, picker: &Picker) -> Result<()> {
+        let pen = self.pen;
+        let size = picker.size;
+        let (pad, top) = (pen.px(PAD), pen.px(TOP));
+        let side = pen.px(38.0);
+        let corner = v2(pad, ((top - side) / 2.0).round());
+        self.button(corner, v2(side, side), Act::AppsBack, false)?;
+        let middle = v2(corner.x + side / 2.0, corner.y + side / 2.0);
+        pen.write("\u{E72B}", middle, &symbols(15.0, TEXT), Align::Center)?;
+        let x = corner.x + side + pen.px(14.0);
+        let title = style(16.0, 600, TEXT);
+        let up = v2(x, middle.y - pen.px(10.0));
+        pen.write("Aplicaciones del dock", up, &title, Align::Left)?;
+        let note = "Las mismas en todos los temas";
+        let down = v2(x, middle.y + pen.px(12.0));
+        pen.write(note, down, &style(13.0, 400, QUIET), Align::Left)?;
+        pen.rect(pad, top - 1.0, size.x - 2.0 * pad, 1.0, veil(0x14))?;
+
+        let (view, long) = list_heights(pen.scale, size.y, picker.rows.len());
+        if picker.rows.is_empty() {
+            let text = if picker.loading {
+                "Buscando tus aplicaciones…"
+            } else {
+                "No se han encontrado aplicaciones"
+            };
+            let middle = v2(size.x / 2.0, top + view / 2.0);
+            pen.write(text, middle, &style(14.0, 400, QUIET), Align::Center)?;
+            return Ok(());
+        }
+        let window = pen.polygon(&box_of(v2(0.0, top), v2(size.x, view)), &[0.0; 4])?;
+        pen.clipped(&window, || self.choices(picker, top, view))?;
+        if long > view {
+            let (wide, room) = (pen.px(4.0), view - pen.px(12.0));
+            let tall = (room * view / long).max(pen.px(28.0));
+            let y = top + pen.px(6.0) + (room - tall) * picker.scroll / (long - view);
+            let x = size.x - pen.px(10.0);
+            pen.round(x, y, wide, tall, wide / 2.0, veil(0x38))?;
+        }
+        Ok(())
+    }
+
+    fn choices(&mut self, picker: &Picker, top: f32, view: f32) -> Result<()> {
+        let pen = self.pen;
+        let high = pen.px(CHOICE);
+        let (x, wide) = (pen.px(PAD - 10.0), picker.size.x - 2.0 * pen.px(PAD - 10.0));
+        let inner = pen.px(10.0);
+        for (i, choice) in picker.rows.iter().enumerate() {
+            let y = top + i as f32 * high - picker.scroll;
+            if y + high <= top || y >= top + view {
+                continue;
+            }
+            let act = Act::App(i);
+            let (at, size) = (v2(x, y + pen.px(2.0)), v2(wide, high - pen.px(4.0)));
+            if self.lit(act) {
+                pen.round(at.x, at.y, size.x, size.y, pen.px(10.0), veil(0x12))?;
+            }
+            if self.focus == Some(act) {
+                ring(
+                    pen,
+                    v2(at.x + 1.0, at.y + 1.0),
+                    v2(size.x - 2.0, size.y - 2.0),
+                    10.0,
+                )?;
+            }
+            let middle = y + high / 2.0;
+            let icon = pen.px(32.0);
+            let corner = v2(x + inner, (middle - icon / 2.0).round());
+            match &choice.icon {
+                Some(pixels) => pen.image(pixels, corner, icon)?,
+                None => pen.round(corner.x, corner.y, icon, icon, pen.px(8.0), veil(0x10))?,
+            }
+            let side = pen.px(22.0);
+            let tick = v2(x + wide - inner - side, (middle - side / 2.0).round());
+            let shape = pen.polygon(&box_of(tick, v2(side, side)), &[pen.px(6.0); 4])?;
+            if choice.on {
+                pen.fill(&shape, &hue(pen, tick, v2(side, side))?);
+                let middle = v2(tick.x + side / 2.0, tick.y + side / 2.0);
+                pen.write("\u{E73E}", middle, &symbols(13.0, DARK), Align::Center)?;
+            } else {
+                pen.outline(&shape, &pen.ink(veil(0x60))?, pen.px(1.5));
+            }
+            let left = corner.x + icon + pen.px(14.0);
+            let text = style(15.0, if choice.on { 600 } else { 400 }, TEXT);
+            let name = fit(pen, &choice.name, &text, tick.x - pen.px(12.0) - left)?;
+            pen.write(&name, v2(left, middle), &text, Align::Left)?;
+
+            // Solo la parte que se ve.
+            let (from, to) = (y.max(top), (y + high).min(top + view));
+            self.zone(v2(x, from), v2(wide, to - from), act);
+        }
+        Ok(())
     }
 }
 

@@ -149,7 +149,9 @@ impl Load {
         let n = |f: FILETIME| (f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64;
         let (idle, total) = (n(i), n(k) + n(u)); // el tiempo de kernel ya incluye el inactivo
         if self.total != 0 && total > self.total {
-            self.cpu = 1.0 - (idle - self.idle) as f32 / (total - self.total) as f32;
+            // El tiempo inactivo retrocede de vez en cuando: Windows no lo garantiza.
+            let idle = idle.saturating_sub(self.idle) as f32;
+            self.cpu = (1.0 - idle / (total - self.total) as f32).clamp(0.0, 1.0);
         }
         (self.idle, self.total) = (idle, total);
         self.ram = m.dwMemoryLoad as f32 / 100.0;

@@ -24,6 +24,7 @@ use windows_numerics::{Vector2, Vector3};
 
 use super::{
     apps::{self, App, Own},
+    drop,
     facts::Facts,
     search::Spot,
     shelf::{Item, Shelf},
@@ -50,6 +51,8 @@ const LINGER: f32 = 0.5;
 const LINGER_FIRST: f32 = 2.2;
 /// Rapidez con la que se esconde y vuelve.
 const HIDE_SPEED: f32 = 13.0;
+/// Rapidez con la que aparece «Quitar».
+const TAG_SPEED: f32 = 14.0;
 /// Cada cuánto se mira si la papelera se ha llenado o vaciado.
 const BIN_EVERY: Duration = Duration::from_secs(4);
 
@@ -171,6 +174,8 @@ pub struct Look {
     ink: f32,
     bounce: f32,
     nudge: f32,
+    /// Lo que se hincha con algo encima a punto de caer dentro.
+    lure: f32,
 }
 
 pub struct Dock {
@@ -184,6 +189,8 @@ pub struct Dock {
     line: SpriteVisual,
     /// «Quitar», mientras se arrastra una app hacia fuera.
     bin: Tag,
+    /// Cuánto se ve, de 0 a 1.
+    bin_glow: f32,
     foot: Option<Canvas>,
     shown: Option<(u16, u16)>,
     pub shelf: Shelf<Look>,
@@ -285,6 +292,7 @@ impl Dock {
         }
         let shelf = Shelf::new(spec.icons.size + spec.icons.gap, sep.space, fixed, last);
         let spec_bin = spec.recycle_bin;
+        drop::set_bin(None);
         let mut dock = Self {
             _target: target,
             hwnd,
@@ -295,6 +303,7 @@ impl Dock {
             layers,
             line,
             bin,
+            bin_glow: 0.0,
             foot,
             shown: None,
             shelf,
@@ -361,9 +370,10 @@ impl Dock {
     }
 
     /// Al llenar o vaciar la papelera cambia su icono. Devuelve si ha cambiado.
-    pub fn watch_bin(&mut self, ui: &Ui) -> Result<bool> {
+    /// `now`: sin esperar a que toque.
+    pub fn watch_bin(&mut self, ui: &Ui, now: bool) -> Result<bool> {
         // Preguntarlo tarda más que un fotograma: solo de vez en cuando.
-        if !self.spec.recycle_bin || self.bin_seen.elapsed() < BIN_EVERY {
+        if !self.spec.recycle_bin || (!now && self.bin_seen.elapsed() < BIN_EVERY) {
             return Ok(false);
         }
         self.bin_seen = Instant::now();
@@ -491,12 +501,13 @@ impl Dock {
         }
         let hovered = self.shelf.hovered();
         let dragging = self.shelf.dragging();
+        let lured = self.shelf.over_bin();
         let (centers, _) = self.shelf.rest();
         let cursor = self.shelf.cursor_along().filter(|_| !dragging);
         let (size, hover) = (self.spec.icons.size, &self.spec.hover);
         for (i, item) in self.shelf.items.iter_mut().enumerate() {
             let near = cursor.map_or(0.0, |x| (-((x - centers[i]) / hover.reach).powi(2)).exp());
-            let over = hovered == Some(i) && !dragging;
+            let over = (hovered == Some(i) && !dragging) || lured == Some(i);
             let ink = match &self.spec.marker {
                 // La que se arrastra va sin marca.
                 Some(m) if !(dragging && hovered == Some(i)) => [
@@ -515,6 +526,7 @@ impl Dock {
                 (&mut look.glow, over as u8 as f32, 0.005),
                 (&mut look.ink, ink, 0.1),
                 (&mut look.nudge, 0.0, 0.01),
+                (&mut look.lure, (lured == Some(i)) as u8 as f32, 0.005),
             ] {
                 *value += (target - *value) * follow;
                 if (target - *value).abs() > small {
@@ -527,6 +539,13 @@ impl Dock {
                 look.bounce = (look.bounce - dt / 1.6).max(0.0);
                 moving = true;
             }
+        }
+        let leaving = self.shelf.held().is_some_and(|h| h.1) as u8 as f32;
+        self.bin_glow += (leaving - self.bin_glow) * (1.0 - (-dt * TAG_SPEED).exp());
+        if (leaving - self.bin_glow).abs() > 0.005 {
+            moving = true;
+        } else {
+            self.bin_glow = leaving;
         }
         self.layout()?;
         Ok(self.hide(dt)? || moving)
@@ -613,13 +632,21 @@ impl Dock {
                 + (item.away * s).min(leash);
             let lifted = held.is_some_and(|h| h.0 == i);
             let leaving = held == Some((i, true));
+            // Se hincha sin empujar a las demás.
+            let size = size * (1.0 + 0.22 * look.lure);
+            let v = v - look.size * s * 0.11 * look.lure;
             let at = axis.at(u - size / 2.0, v, size);
+            if item.app.own == Some(Own::Bin) {
+                let half = (icons.size + icons.gap) * s / 2.0;
+                let deep = margin + thickness + icons.size * scale;
+                drop::set_bin(Some(axis.area((u - half, u + half), (0.0, deep))));
+            }
             for canvas in look.printed.iter().chain([&look.color]) {
                 canvas.visual.SetSize(v2(size, size))?;
                 canvas.visual.SetOffset(at)?;
             }
-            let color = match (leaving, lifted || look.printed.is_none()) {
-                (true, _) => 0.55,
+            let color = match (lifted, look.printed.is_none()) {
+                (true, _) => 1.0 - 0.45 * self.bin_glow,
                 (_, true) => 1.0,
                 _ => look.glow,
             };
@@ -653,11 +680,9 @@ impl Dock {
                 self.bin.place(axis, u, v + size + 10.0 * scale)?;
             }
         }
-        let leaving = held.is_some_and(|h| h.1);
-        self.bin
-            .canvas
-            .visual
-            .SetOpacity(if leaving { 1.0 } else { 0.0 })?;
+        // Al irse se queda donde estaba, encogiéndose.
+        self.bin.canvas.visual.SetOpacity(self.bin_glow)?;
+        self.bin.grow(0.7 + 0.3 * self.bin_glow)?;
 
         let first = self.shelf.first_running();
         let line = self.shelf.items.get(first).filter(|_| first > 0);
@@ -777,6 +802,7 @@ impl Look {
             ink: 0.0,
             bounce: 0.0,
             nudge: 0.0,
+            lure: 0.0,
         })
     }
 
@@ -951,6 +977,13 @@ impl Tag {
         })?;
         canvas.visual.SetOpacity(0.0)?;
         Ok(Self { canvas, size })
+    }
+
+    /// La encoge o la estira desde su centro.
+    fn grow(&self, k: f32) -> Result<()> {
+        let visual = &self.canvas.visual;
+        visual.SetCenterPoint(v3(self.size.x / 2.0, self.size.y / 2.0))?;
+        visual.SetScale(Vector3 { x: k, y: k, z: 1.0 })
     }
 
     /// Centrada en `u` y desde `v` hacia dentro, sin salirse por los extremos.

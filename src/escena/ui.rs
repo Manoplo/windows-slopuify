@@ -95,7 +95,8 @@ pub enum Event {
     DockCancel,
     /// Clic en una zona que no es la balda.
     Tap(f32, f32),
-    DragOver(f32, f32),
+    /// Si caería en la papelera, en vez de anclarse.
+    DragOver(f32, f32, bool),
     DragLeave,
     Dropped,
     /// La lista de apps ha cambiado desde fuera.
@@ -118,6 +119,8 @@ pub enum Event {
     ToggleSearch,
     /// Mirar dónde está el buscador de Windows.
     Search,
+    /// Mirar cómo está la papelera.
+    Bin,
     /// Enseñar las opciones de apagado.
     Power,
     Quit,
@@ -438,6 +441,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             _ if msg == *SHELL_BACK && role == Role::Control as isize => push(Event::ShellBack),
             WM_THEMED => push(Event::Themed(wp.0)),
             session::WM_SETTINGS => push(Event::Settings),
+            session::WM_BIN => push(Event::Bin),
             _ => return DefWindowProcW(hwnd, msg, wp, lp),
         }
     }

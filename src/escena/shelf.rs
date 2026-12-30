@@ -77,6 +77,8 @@ pub struct Shelf<V> {
     held: Option<usize>,
     lifted: bool,
     incoming: bool,
+    /// Lo que viene de fuera caería en la papelera.
+    to_bin: bool,
     /// Hueco tras la última app del usuario, de 0 a 1.
     tail: f32,
 }
@@ -96,7 +98,7 @@ pub trait Rack {
     fn release(&mut self) -> bool;
     fn cancel(&mut self);
     /// Algo de fuera se está arrastrando por encima.
-    fn incoming(&mut self, on: bool);
+    fn incoming(&mut self, on: bool, to_bin: bool);
     fn accept(&mut self, targets: Vec<String>);
     fn target(&self) -> Option<Target>;
     /// El icono propio que se está señalando.
@@ -126,6 +128,7 @@ impl<V> Shelf<V> {
             held: None,
             lifted: false,
             incoming: false,
+            to_bin: false,
             tail: 0.0,
         }
     }
@@ -237,8 +240,27 @@ impl<V> Shelf<V> {
         Some((i, self.outside() && self.items[i].place == Place::Pinned))
     }
 
+    /// La papelera, si lo que se arrastra está encima.
+    pub fn over_bin(&self) -> Option<usize> {
+        let last = self.items.len().checked_sub(1)?;
+        if self.items[last].place != Place::Last {
+            return None;
+        }
+        let here = if self.held.is_some() {
+            let (x, away) = self.cursor?;
+            // Sin contar el hueco: al cerrarse mueve la papelera, y no debe escaparse.
+            let gap = self.tail + self.items.iter().map(|i| i.space).sum::<f32>();
+            let off = x - (self.rest().0[last] - gap * self.step / 2.0);
+            away.abs() <= REMOVE_FROM && off > -self.step * 0.4 && off < self.step
+        } else {
+            self.incoming && self.to_bin
+        };
+        here.then_some(last)
+    }
+
+    /// Soltarla ahí la quita del dock.
     fn outside(&self) -> bool {
-        self.cursor.is_none_or(|p| p.1.abs() > REMOVE_FROM)
+        self.over_bin().is_some() || self.cursor.is_none_or(|p| p.1.abs() > REMOVE_FROM)
     }
 
     /// Dónde caería lo que se arrastra: antes de la pieza con ese índice.
@@ -501,8 +523,9 @@ impl<V> Rack for Shelf<V> {
         }
     }
 
-    fn incoming(&mut self, on: bool) {
+    fn incoming(&mut self, on: bool, to_bin: bool) {
         self.incoming = on;
+        self.to_bin = to_bin;
     }
 
     fn accept(&mut self, targets: Vec<String>) {
@@ -601,6 +624,7 @@ mod tests {
             held: None,
             lifted: false,
             incoming: false,
+            to_bin: false,
             tail: 0.0,
         }
     }
@@ -661,7 +685,7 @@ mod tests {
     #[test]
     fn outside_drops_land_where_the_gap_is() {
         let mut s = shelf();
-        s.incoming(true);
+        s.incoming(true, false);
         s.point(Some((s.rest().0[2] - 5.0, 0.0)));
         s.accept(vec!["n".into(), "m".into()]);
         assert_eq!(s.pins, ["a", "n", "m", "b", "c"]);
@@ -675,6 +699,17 @@ mod tests {
         assert!(!drag(&mut s, 5, (0.0, 200.0)));
         s.point(Some((s.rest().0[5], 0.0)));
         assert!(s.target().is_none());
+        // Una app soltada encima se quita del dock.
+        let bin = s.rest().0[5];
+        assert!(drag(&mut s, 3, (bin - 30.0, 0.0)));
+        assert_eq!(s.pins, ["a", "b"]);
+        s.pins.push("c".into());
+        s.items = [shelf().items, vec![s.items.pop().unwrap()]]
+            .into_iter()
+            .flatten()
+            .collect();
+        s.items.last_mut().unwrap().app.target = "papelera".into();
+        s.items.last_mut().unwrap().place = Place::Last;
         // Lo que se cierra o se desancla no se le pone detrás.
         s.unpin(1);
         s.rebuild(&[], HWND::default(), &mut |_| Ok(()), &mut |()| {})

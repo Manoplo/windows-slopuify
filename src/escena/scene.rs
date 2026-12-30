@@ -117,8 +117,8 @@ impl Scene {
         self.dock.hold(on)
     }
 
-    pub fn watch_bin(&mut self, ui: &Ui) -> Result<bool> {
-        self.dock.watch_bin(ui)
+    pub fn watch_bin(&mut self, ui: &Ui, now: bool) -> Result<bool> {
+        self.dock.watch_bin(ui, now)
     }
 
     pub fn click(&mut self) {

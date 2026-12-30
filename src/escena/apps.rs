@@ -8,7 +8,10 @@ use windows::{
             EnhancedStorage::PKEY_AppUserModel_ID, Packaging::Appx::GetApplicationUserModelId,
         },
         System::{
-            Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize},
+            Com::{
+                CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+                CoTaskMemFree, CoUninitialize,
+            },
             Threading::*,
         },
         UI::{
@@ -20,7 +23,7 @@ use windows::{
     core::{BOOL, HSTRING, PWSTR, Result, w},
 };
 
-use slopuify::pins;
+use slopuify::{pins, session};
 
 use super::ui::{Event, push};
 
@@ -57,18 +60,7 @@ const BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
 impl App {
     pub fn load(target: &str) -> Result<Self> {
         let item = pins::item(target)?;
-        let images: IShellItemImageFactory = windows::core::Interface::cast(&item)?;
-        let size = SIZE {
-            cx: ICON_PX,
-            cy: ICON_PX,
-        };
-        // SAFETY: el mapa de bits es nuestro y se libera tras copiarlo.
-        let icon = unsafe {
-            let bitmap = images.GetImage(size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)?;
-            let icon = pixels(bitmap);
-            let _ = DeleteObject(bitmap.into());
-            icon
-        };
+        let icon = icon(&item, ICON_PX)?;
         let program = pins::program(&item);
         // De una ruta suelta, el programa es ella misma.
         let program = if program.is_empty() { target } else { &program };
@@ -185,7 +177,30 @@ pub fn press_with_win(letter: Option<u8>) {
     if super::ui::offscreen() {
         return;
     }
-    let key = |vk: VIRTUAL_KEY, up: bool| INPUT {
+    let mut keys = vec![key(VK_LWIN, false)];
+    if let Some(l) = letter {
+        let l = VIRTUAL_KEY(l as u16);
+        keys.extend([key(l, false), key(l, true)]);
+    }
+    keys.push(key(VK_LWIN, true));
+    send(&keys);
+}
+
+/// Para cerrar un panel del sistema que tenga el foco.
+pub fn press_escape() {
+    if !super::ui::offscreen() {
+        send(&[key(VK_ESCAPE, false), key(VK_ESCAPE, true)]);
+    }
+}
+
+/// Cada pulsación lleva su suelta en el mismo envío.
+fn send(keys: &[INPUT]) {
+    // SAFETY: la lista vive durante la llamada.
+    unsafe { SendInput(keys, size_of::<INPUT>() as i32) };
+}
+
+fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
+    INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
@@ -198,15 +213,7 @@ pub fn press_with_win(letter: Option<u8>) {
                 ..Default::default()
             },
         },
-    };
-    let mut keys = vec![key(VK_LWIN, false)];
-    if let Some(l) = letter {
-        let l = VIRTUAL_KEY(l as u16);
-        keys.extend([key(l, false), key(l, true)]);
     }
-    keys.push(key(VK_LWIN, true));
-    // SAFETY: cada pulsación lleva su suelta en el mismo envío.
-    unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
 }
 
 /// Los primeros iconos que el usuario tiene en su escritorio.
@@ -231,6 +238,23 @@ pub fn on_desktop(count: usize) -> Vec<App> {
     found.sort_by_key(|f| file_name(f));
     let apps = found.iter().filter_map(|f| App::load(f).ok());
     apps.take(count).collect()
+}
+
+/// El icono de una app guardada, a unos `side` píxeles.
+pub fn icon_of(target: &str, side: i32) -> Result<Pixels> {
+    icon(&pins::item(target)?, side)
+}
+
+fn icon(item: &IShellItem2, side: i32) -> Result<Pixels> {
+    let images: IShellItemImageFactory = windows::core::Interface::cast(item)?;
+    let size = SIZE { cx: side, cy: side };
+    // SAFETY: el mapa de bits es nuestro y se libera tras copiarlo.
+    unsafe {
+        let bitmap = images.GetImage(size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)?;
+        let icon = pixels(bitmap);
+        let _ = DeleteObject(bitmap.into());
+        Ok(icon)
+    }
 }
 
 pub fn open_bin() {
@@ -260,11 +284,49 @@ pub fn empty_bin() {
         eprintln!("prueba: vaciar la papelera");
         return;
     }
+    with_com(|| {
+        // SAFETY: sin punteros.
+        let _ = unsafe { SHEmptyRecycleBinW(None, None, 0) };
+        session::bin_changed();
+    });
+}
+
+/// Manda archivos a la papelera, con la ventana de progreso y los avisos de Windows.
+pub fn recycle(files: Vec<String>) {
+    if super::ui::offscreen() {
+        eprintln!("prueba: a la papelera {files:?}");
+        return;
+    }
+    with_com(move || {
+        // Si algo no se puede borrar, Windows ya lo ha dicho en pantalla.
+        let _ = recycle_now(&files);
+        session::bin_changed();
+    });
+}
+
+fn recycle_now(files: &[String]) -> Result<()> {
+    // SAFETY: COM está iniciado en este hilo.
+    unsafe {
+        let work: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+        // Si no cabe en la papelera, pregunta antes de borrarlo del todo.
+        work.SetOperationFlags(
+            FOF_ALLOWUNDO | FOF_WANTNUKEWARNING | FOFX_ADDUNDORECORD | FOFX_RECYCLEONDELETE,
+        )?;
+        for file in files {
+            let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(file), None)?;
+            work.DeleteItem(&item, None)?;
+        }
+        work.PerformOperations()
+    }
+}
+
+/// Hace algo en otro hilo con COM iniciado: puede tardar o abrir ventanas de Windows.
+pub fn with_com(work: impl FnOnce() + Send + 'static) {
     std::thread::spawn(|| {
         // SAFETY: COM se inicia y se cierra en este hilo.
         unsafe {
             let started = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            let _ = SHEmptyRecycleBinW(None, None, 0);
+            work();
             if started.is_ok() {
                 CoUninitialize();
             }
@@ -478,5 +540,22 @@ fn process(hwnd: HWND) -> (String, String) {
         };
         let _ = CloseHandle(p);
         (path, id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Deja un archivo de prueba en la papelera de verdad: solo a mano, con `--ignored`.
+    #[test]
+    #[ignore]
+    fn files_go_to_the_bin() {
+        let file = std::env::temp_dir().join("slopuify-prueba-papelera.txt");
+        std::fs::write(&file, "prueba").unwrap();
+        // SAFETY: una vez, en el hilo de la prueba.
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        recycle_now(&[file.to_string_lossy().into_owned()]).unwrap();
+        assert!(!file.exists());
     }
 }

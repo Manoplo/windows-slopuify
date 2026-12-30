@@ -22,6 +22,9 @@ const PATIENCE: Duration = Duration::from_millis(2500);
 /// visto abierto hace menos de esto, el clic era para cerrarlo.
 const JUST_NOW: Duration = Duration::from_millis(300);
 
+/// Lo que se le da a cada intento de cerrarlo.
+const EACH_TRY: Duration = Duration::from_millis(250);
+
 /// El sitio que hay para el buscador.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Spot {
@@ -38,6 +41,8 @@ pub struct Search {
     /// Hasta cuándo se espera a que se abra.
     until: Option<Instant>,
     seen: Option<Instant>,
+    /// Cierre en marcha: cuántos intentos van y cuándo toca el siguiente.
+    shut: Option<(u8, Instant)>,
     /// Quién estaba delante al abrirlo.
     before: Option<HWND>,
     /// Estaba abierto cuando se pulsó el ratón.
@@ -63,13 +68,33 @@ impl Search {
         if offscreen() || !self.is_open() {
             return;
         }
-        // Se cierra solo en cuanto otra ventana pasa a estar delante.
-        // SAFETY: un hwnd caducado solo hace fallar la llamada.
-        unsafe {
-            let before = self.before.filter(|w| IsWindowVisible(*w).as_bool());
-            let to = before.unwrap_or_else(|| GetShellWindow());
-            let _ = SetForegroundWindow(to);
+        self.shut = Some((0, Instant::now()));
+    }
+
+    /// Un intento de cerrarlo. El sistema no dice si ha hecho caso, así que `tend` mira si
+    /// sigue abierto y pasa al siguiente.
+    fn shut(&mut self) {
+        let Some((tries, _)) = self.shut.filter(|s| Instant::now() >= s.1) else {
+            return;
+        };
+        // Escape solo si le va a llegar a él. El primero puede que solo borre lo escrito.
+        let ours = apps::program(apps::front()) == "searchhost.exe";
+        match tries {
+            0 | 1 if ours => apps::press_escape(),
+            0..=2 => {
+                // SAFETY: un hwnd caducado solo hace fallar la llamada.
+                unsafe {
+                    let before = self.before.filter(|w| IsWindowVisible(*w).as_bool());
+                    let _ = SetForegroundWindow(before.unwrap_or_else(|| GetShellWindow()));
+                }
+            }
+            3 => apps::press_with_win(Some(b'S')),
+            _ => {
+                self.shut = None;
+                return;
+            }
         }
+        self.shut = Some((tries + 1, Instant::now() + EACH_TRY));
     }
 
     /// Lo coloca si está abierto. Devuelve si hay que seguir pendiente de él.
@@ -78,9 +103,11 @@ impl Search {
             return false;
         }
         if !self.is_open() {
+            self.shut = None;
             return self.until.is_some_and(|until| Instant::now() < until);
         }
         self.until = None;
+        self.shut();
         self.seen = Some(Instant::now());
         let Some((window, now)) = self.window.and_then(|w| Some((w, area(w)?))) else {
             return false;

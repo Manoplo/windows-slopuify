@@ -47,14 +47,14 @@ use windows::{
 use windows_numerics::{Vector2, Vector3};
 
 use crate::escena::{
-    apps::{self, App, Own},
+    apps::{self, App, Own, Pixels},
     complain,
     facts::Facts,
     themes,
     ui::*,
 };
 use grid::{HEADER, MARGIN, Pane};
-use options::{Act, Subject, Way, Zone};
+use options::{Act, Choice, Subject, Way, Zone};
 use preview::{Frame, Props};
 
 const LOGO: &str = include_str!("../../assets/logo.svg");
@@ -69,6 +69,8 @@ const STRIP: f32 = 54.0;
 /// Las apps que caben en una miniatura sin apretarse.
 const APPS_MAX: usize = 7;
 const DESKTOP_MAX: usize = 6;
+/// Píxeles de los iconos de la lista: de sobra para pantallas al 200 %.
+const PICKER_ICON: i32 = 64;
 /// Lo que se desplaza cada trozo al cambiar de pantalla.
 const TRAVEL: f32 = 110.0;
 /// Milisegundos hasta que la pantalla que se va ya no se ve.
@@ -113,6 +115,7 @@ const HUES: [[Rgb; 3]; 4] = [
 const WATCH: usize = 1;
 const SETTLE: usize = 2;
 const WM_RESTORED: u32 = WM_APP + 1;
+const WM_FOUND: u32 = WM_APP + 2;
 
 /// Lo que ofrece una hoja.
 enum Offer {
@@ -146,6 +149,12 @@ struct Options {
     tile: usize,
     root: ContainerVisual,
     pieces: Vec<Piece>,
+    /// Lo de dentro de la tarjeta, recortado para que no pise la miniatura.
+    inside: ContainerVisual,
+    rows: Vec<Piece>,
+    picker: Option<Picker>,
+    /// La lista que se está yendo.
+    closing: Option<Picker>,
     /// Lo que se escribe; cada trozo se ve en su propia pieza.
     page: Canvas,
     picture: Canvas,
@@ -155,7 +164,25 @@ struct Options {
     focus: Option<Act>,
 }
 
+/// La lista de apps, dentro de la tarjeta de los ajustes.
+struct Picker {
+    rows: Vec<Choice>,
+    /// Lo que va encontrando el hilo que las busca.
+    inbox: Receiver<Found>,
+    loading: bool,
+    scroll: f32,
+    view: Canvas,
+    pieces: Vec<Piece>,
+}
+
+enum Found {
+    Apps(Vec<(String, String)>),
+    /// El icono de esa fila.
+    Icon(usize, Pixels),
+}
+
 /// Un trozo de una pantalla: entra y sale por su lado.
+#[derive(Clone)]
 struct Piece {
     visual: Visual,
     /// Su sitio.
@@ -188,6 +215,83 @@ impl Piece {
         let (at, opacity) = self.place(scale, show);
         self.visual.SetOffset(at)?;
         self.visual.SetOpacity(opacity)
+    }
+
+    /// El mismo trozo, saliendo por otro lado.
+    fn turned(&self, way: Way) -> Self {
+        Self {
+            way,
+            ..self.clone()
+        }
+    }
+}
+
+impl Options {
+    /// Lo que se ve ahora, para moverlo todo junto.
+    fn all(&self) -> Vec<Piece> {
+        let card = self.picker.as_ref().map_or(&self.rows, |p| &p.pieces);
+        self.pieces.iter().chain(card).cloned().collect()
+    }
+}
+
+impl Picker {
+    /// Empieza a buscar las apps: los nombres llegan enseguida y los iconos, poco a poco.
+    fn start(ui: &Ui, hwnd: HWND) -> Result<Self> {
+        let (found, inbox) = channel();
+        let window = hwnd.0 as usize;
+        apps::with_com(move || {
+            let tell = |what| {
+                let heard = found.send(what).is_ok();
+                // SAFETY: si la ventana ya no existe, el mensaje se pierde sin más.
+                let _ = unsafe {
+                    PostMessageW(Some(HWND(window as _)), WM_FOUND, WPARAM(0), LPARAM(0))
+                };
+                heard
+            };
+            let all = pins::catalog(&pins::load());
+            let targets: Vec<_> = all.iter().map(|a| a.1.clone()).collect();
+            if !tell(Found::Apps(all)) {
+                return;
+            }
+            for (i, target) in targets.iter().enumerate() {
+                // Si han cerrado la lista, nadie escucha.
+                if let Ok(icon) = apps::icon_of(target, PICKER_ICON)
+                    && !tell(Found::Icon(i, icon))
+                {
+                    return;
+                }
+            }
+        });
+        Ok(Self {
+            rows: Vec::new(),
+            inbox,
+            loading: true,
+            scroll: 0.0,
+            view: ui.canvas(1.0, 1.0)?,
+            pieces: Vec::new(),
+        })
+    }
+
+    /// La coloca en la tarjeta, a su tamaño.
+    fn mount(mut self, ui: &Ui, inside: &ContainerVisual, size: Vector2) -> Result<Self> {
+        self.view = ui.canvas(size.x, size.y)?;
+        self.pieces.clear();
+        for part in options::picker_parts(ui.scale, size) {
+            let visual = ui.slice(&self.view, part.at, part.size)?;
+            inside.Children()?.InsertAtTop(&visual)?;
+            self.pieces.push(Piece::new(visual.cast()?, part.way)?);
+        }
+        let (view, long) = options::list_heights(ui.scale, size.y, self.rows.len());
+        self.scroll = self.scroll.min((long - view).max(0.0));
+        Ok(self)
+    }
+
+    fn remove(&self, inside: &ContainerVisual) -> Result<()> {
+        let layers = inside.Children()?;
+        for piece in &self.pieces {
+            layers.Remove(&piece.visual)?;
+        }
+        Ok(())
     }
 }
 
@@ -236,6 +340,8 @@ struct Panel {
     /// Si las hojas se pintaron apagadas la última vez.
     dimmed: bool,
     options: Option<Options>,
+    /// Cuántas apps hay en el dock.
+    pinned: usize,
     /// La vista de ajustes que se está yendo.
     leaving: Option<Options>,
     problem: Option<String>,
@@ -462,11 +568,6 @@ impl Panel {
         let target = ui.attach(hwnd, &root)?;
         let mut facts = Facts::default();
         facts.update_sample();
-        let apps: Vec<App> = pins::load()
-            .iter()
-            .filter_map(|p| App::load(p).ok())
-            .take(APPS_MAX)
-            .collect();
         let desktop = apps::on_desktop(DESKTOP_MAX);
         // El uso de CPU se mide entre dos lecturas.
         std::thread::sleep(Duration::from_millis(60));
@@ -483,7 +584,7 @@ impl Panel {
             sheet,
             tiles: Vec::new(),
             props: Props {
-                apps,
+                apps: Vec::new(),
                 bin: App::own(Own::Bin),
                 desktop,
                 facts,
@@ -498,14 +599,35 @@ impl Panel {
             loading: None,
             dimmed: false,
             options: None,
+            pinned: 0,
             leaving: None,
             problem: None,
             over: None,
             pressed: None,
             focus: None,
         };
+        panel.read_dock();
         panel.load()?;
         Ok(panel)
+    }
+
+    /// Las apps del dock, para las miniaturas. Devuelve si han cambiado.
+    fn read_dock(&mut self) -> bool {
+        let pins = pins::load();
+        self.pinned = pins.len();
+        let mut old = std::mem::take(&mut self.props.apps);
+        let before: Vec<_> = old.iter().map(|a| a.target.clone()).collect();
+        self.props.apps = pins
+            .iter()
+            .filter_map(
+                |p| match old.iter().position(|a| pins::same(&a.target, p)) {
+                    Some(i) => Some(old.swap_remove(i)),
+                    None => App::load(p).ok(),
+                },
+            )
+            .take(APPS_MAX)
+            .collect();
+        !self.props.apps.iter().map(|a| &a.target).eq(&before)
     }
 
     /// Lee los temas y prepara una hoja para cada uno, y la última para Windows.
@@ -651,7 +773,7 @@ impl Panel {
             self.paint_pictures()?;
             self.paint_state()?;
             self.home.SetIsVisible(true)?;
-            self.glide(&old.pieces, false)?;
+            self.glide(&old.all(), false)?;
             self.glide(&self.pieces, true)?;
             self.leaving = Some(old);
         } else {
@@ -662,11 +784,12 @@ impl Panel {
             };
             self.open_options(tile)?;
             if let Some(new) = &self.options {
-                for piece in &new.pieces {
+                let all = new.all();
+                for piece in &all {
                     piece.put(self.ui.scale, false)?;
                 }
                 self.glide(&self.pieces, false)?;
-                self.glide(&new.pieces, true)?;
+                self.glide(&all, true)?;
             }
         }
         // SAFETY: ventana de este hilo.
@@ -714,6 +837,11 @@ impl Panel {
             // Si ya no está en el árbol, no hay nada que quitar.
             let _ = self.root.Children()?.Remove(&old.root);
         }
+        if let Some(o) = &mut self.options
+            && let Some(old) = o.closing.take()
+        {
+            old.remove(&o.inside)?;
+        }
         self.home.SetIsVisible(self.options.is_none())
     }
 
@@ -742,10 +870,33 @@ impl Panel {
         for part in options::parts(ui.scale, self.size) {
             add(ui.slice(&page, part.at, part.size)?.cast()?, part.way)?;
         }
+        let inside = ui.c.CreateContainerVisual()?;
+        inside.SetOffset(v3(at.x, at.y))?;
+        inside.SetSize(size)?;
+        let clip = ui.c.CreateInsetClip()?;
+        // Por los demás lados no estorba, y al entrar viene desde la derecha.
+        clip.SetRightInset(-2.0 * ui.px(TRAVEL))?;
+        inside.SetClip(&clip)?;
+        layers.InsertAtTop(&inside)?;
+        let mut rows = Vec::new();
+        for part in options::row_parts(ui.scale, self.size) {
+            let visual = ui.slice(&page, part.at, part.size)?;
+            visual.SetOffset(v3(part.at.x - at.x, part.at.y - at.y))?;
+            inside.Children()?.InsertAtTop(&visual)?;
+            rows.push(Piece::new(visual.cast()?, part.way)?);
+        }
 
         let children = self.root.Children()?;
-        if let Some(old) = &self.options {
+        let mut picker = None;
+        if let Some(old) = &mut self.options {
             let _ = children.Remove(&old.root);
+            // La lista sigue abierta, con el tamaño nuevo.
+            if let Some(p) = old.picker.take() {
+                picker = Some(p.mount(ui, &inside, size)?);
+                for row in &rows {
+                    row.turned(Way::Left).put(ui.scale, false)?;
+                }
+            }
         }
         children.InsertAtTop(&root)?;
         let focus = self.options.as_ref().and_then(|o| o.focus);
@@ -753,6 +904,10 @@ impl Panel {
             tile,
             root,
             pieces,
+            inside,
+            rows,
+            picker,
+            closing: None,
             page,
             picture,
             zones: Vec::new(),
@@ -796,16 +951,140 @@ impl Panel {
             current: self.current.as_ref() == Some(&r.file),
             several: themes.count() > 1,
             problem: self.problem.as_deref(),
+            apps: self.pinned,
         };
         let mut zones = Vec::new();
         self.ui.draw(&o.page, |pen| {
             zones = options::paint(pen, self.size, &subject, o.over, o.focus)?;
             Ok(())
         })?;
+        if let Some(p) = &o.picker {
+            let (at, size) = options::card(self.ui.scale, self.size);
+            // Las opciones de debajo ya no están.
+            zones.retain(|z| matches!(z.act, Act::Back | Act::Step(_)));
+            let picker = options::Picker {
+                size,
+                rows: &p.rows,
+                scroll: p.scroll,
+                loading: p.loading,
+            };
+            self.ui.draw(&p.view, |pen| {
+                zones.extend(options::paint_picker(pen, at, &picker, o.over, o.focus)?);
+                Ok(())
+            })?;
+        }
         if let Some(o) = &mut self.options {
             o.zones = zones;
         }
         Ok(())
+    }
+
+    /// Entra en la lista de apps o sale de ella.
+    fn toggle_picker(&mut self, open: bool) -> Result<()> {
+        self.settle()?;
+        let (_, size) = options::card(self.ui.scale, self.size);
+        let Some(o) = &mut self.options else {
+            return Ok(());
+        };
+        if o.picker.is_some() == open {
+            return Ok(());
+        }
+        (o.over, o.pressed) = (None, None);
+        let left: Vec<_> = o.rows.iter().map(|r| r.turned(Way::Left)).collect();
+        if open {
+            let picker = Picker::start(&self.ui, self.hwnd)?.mount(&self.ui, &o.inside, size)?;
+            let pieces = picker.pieces.clone();
+            o.picker = Some(picker);
+            // Con el teclado se sigue desde el botón de volver.
+            o.focus = o.focus.map(|_| Act::AppsBack);
+            for piece in &pieces {
+                piece.put(self.ui.scale, false)?;
+            }
+            self.paint_options()?;
+            self.glide(&left, false)?;
+            self.glide(&pieces, true)?;
+        } else if let Some(old) = o.picker.take() {
+            o.focus = o.focus.map(|_| Act::Apps);
+            let pieces = old.pieces.clone();
+            o.closing = Some(old);
+            self.paint_options()?;
+            self.glide(&pieces, false)?;
+            self.glide(&left, true)?;
+        }
+        // SAFETY: ventana de este hilo.
+        unsafe { SetTimer(Some(self.hwnd), SETTLE, LEAVING, None) };
+        Ok(())
+    }
+
+    /// Recoge lo que ha encontrado el hilo de las apps.
+    fn collect(&mut self) -> Result<()> {
+        let Some(p) = self.options.as_mut().and_then(|o| o.picker.as_mut()) else {
+            return Ok(());
+        };
+        let mut news = false;
+        while let Ok(found) = p.inbox.try_recv() {
+            news = true;
+            match found {
+                Found::Apps(apps) => {
+                    let pins = pins::load();
+                    p.loading = false;
+                    p.rows = apps
+                        .into_iter()
+                        .map(|(name, target)| Choice {
+                            on: pins.iter().any(|t| pins::same(t, &target)),
+                            name,
+                            target,
+                            icon: None,
+                        })
+                        .collect();
+                }
+                Found::Icon(i, icon) => {
+                    if let Some(row) = p.rows.get_mut(i) {
+                        row.icon = Some(icon);
+                    }
+                }
+            }
+        }
+        if news { self.paint_options() } else { Ok(()) }
+    }
+
+    /// Pone o quita una app. Las nuevas van al final.
+    fn choose(&mut self, row: usize) -> Result<()> {
+        let Some(p) = self.options.as_mut().and_then(|o| o.picker.as_mut()) else {
+            return Ok(());
+        };
+        let Some(target) = p.rows.get(row).map(|r| r.target.clone()) else {
+            return Ok(());
+        };
+        // Se lee otra vez: el dock también cambia la lista al arrastrar.
+        let mut pins = pins::load();
+        let on = !pins.iter().any(|t| pins::same(t, &target));
+        if on {
+            pins.push(target);
+        } else {
+            pins.retain(|t| !pins::same(t, &target));
+        }
+        self.problem = pins::save(&pins).err();
+        if self.problem.is_none() {
+            p.rows[row].on = on;
+            session::reload_dock();
+            self.read_dock();
+        }
+        self.paint_setup()?;
+        self.paint_options()
+    }
+
+    fn scroll_picker(&mut self, by: f32) -> Result<()> {
+        let (_, size) = options::card(self.ui.scale, self.size);
+        let Some(p) = self.options.as_mut().and_then(|o| o.picker.as_mut()) else {
+            return Ok(());
+        };
+        let (view, long) = options::list_heights(self.ui.scale, size.y, p.rows.len());
+        let to = (p.scroll + by).clamp(0.0, (long - view).max(0.0)).round();
+        if std::mem::replace(&mut p.scroll, to) == to {
+            return Ok(());
+        }
+        self.paint_options()
     }
 
     fn act(&mut self, act: Act) -> Result<()> {
@@ -814,6 +1093,9 @@ impl Panel {
         };
         match act {
             Act::Back => return self.toggle_options(),
+            Act::Apps => return self.toggle_picker(true),
+            Act::AppsBack => return self.toggle_picker(false),
+            Act::App(row) => return self.choose(row),
             Act::Step(forward) => {
                 let n = self.tiles.len();
                 let step = if forward { 1 } else { n - 1 };
@@ -1213,6 +1495,12 @@ impl Panel {
             }
             self.arrange()?;
         }
+        // También se cambian arrastrando en el dock.
+        if self.read_dock() {
+            self.paint_pictures()?;
+            self.paint_setup()?;
+            self.paint_options()?;
+        }
         self.watch()
     }
 
@@ -1281,13 +1569,35 @@ impl Panel {
             let at = o
                 .focus
                 .and_then(|f| o.zones.iter().position(|z| z.act == f));
+            // En la lista se baja también por lo que no se ve.
+            if let (Some(p), Some(Act::App(row))) = (&o.picker, o.focus)
+                && matches!(key, VK_UP | VK_DOWN)
+                && let Some(next) = match key {
+                    VK_UP => row.checked_sub(1),
+                    _ => Some(row + 1).filter(|r| *r < p.rows.len()),
+                }
+            {
+                let (_, size) = options::card(self.ui.scale, self.size);
+                let to = options::scroll_for(self.ui.scale, size.y, p.scroll, next);
+                let by = to - p.scroll;
+                o.focus = Some(Act::App(next));
+                self.scroll_picker(by)?;
+                return self.paint_options();
+            }
             let to = match (key, at) {
+                (VK_ESCAPE, _) if o.picker.is_some() => return self.act(Act::AppsBack),
                 (VK_ESCAPE, _) => return self.act(Act::Back),
                 (VK_RETURN | VK_SPACE, Some(i)) => {
                     let act = o.zones[i].act;
                     return self.act(act);
                 }
                 (VK_TAB | VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT, None) => 0,
+                // Con el tabulador, la lista cuenta como una parada.
+                (VK_TAB, Some(_)) if !shift && matches!(o.focus, Some(Act::App(_))) => 0,
+                (VK_TAB, Some(i)) if shift && matches!(o.focus, Some(Act::App(_))) => {
+                    let list = |z: &Zone| matches!(z.act, Act::App(_));
+                    o.zones.iter().position(list).unwrap_or(i).saturating_sub(1)
+                }
                 (VK_TAB, Some(i)) if shift => (i + n - 1) % n,
                 (VK_UP | VK_LEFT, Some(i)) => (i + n - 1) % n,
                 (VK_TAB | VK_DOWN | VK_RIGHT, Some(i)) => (i + 1) % n,
@@ -1432,7 +1742,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 let _ = ScreenToClient(hwnd, &mut at);
                 with(|p| {
                     if p.options.is_some() {
-                        return Ok(());
+                        p.scroll_picker(-turn * p.ui.px(108.0))?;
+                        return p.mouse(Some((at.x as f32, at.y as f32)));
                     }
                     p.scroll_to(p.scroll - turn * p.ui.px(110.0))?;
                     p.point(p.at(at.x as f32, at.y as f32))
@@ -1443,6 +1754,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_TIMER if wp.0 == SETTLE => with(|p| p.settle()),
             WM_TIMER if !IsIconic(hwnd).as_bool() => with(|p| p.watch()),
             WM_RESTORED => with(|p| p.watch()),
+            WM_FOUND => with(|p| p.collect()),
             WM_ERASEBKGND => return LRESULT(1),
             WM_DESTROY => PostQuitMessage(0),
             _ => return DefWindowProcW(hwnd, msg, wp, lp),

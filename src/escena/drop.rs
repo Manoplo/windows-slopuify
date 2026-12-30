@@ -1,20 +1,65 @@
 //! Recibe lo que se arrastra desde el Explorador, el escritorio o el menú Inicio.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use slopuify::pins;
 use windows::{
     Win32::{
-        Foundation::{HWND, POINTL},
-        System::{Com::IDataObject, Ole::*, SystemServices::MODIFIERKEYS_FLAGS},
+        Foundation::{HWND, POINTL, RECT},
+        System::{Com::IDataObject, Ole::*, SystemServices::*},
+        UI::Shell::{SIATTRIBFLAGS_AND, SIGDN_FILESYSPATH},
     },
     core::{Ref, Result, implement},
 };
 
-use super::ui::{Event, push};
+use super::{
+    apps,
+    ui::{Event, push},
+};
 
 thread_local! {
     static DROPPED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Dónde está la papelera del dock, en la pantalla.
+    static BIN: Cell<Option<RECT>> = const { Cell::new(None) };
+    /// Lo que se está arrastrando son archivos que se pueden tirar.
+    static DISPOSABLE: Cell<bool> = const { Cell::new(false) };
+}
+
+pub fn set_bin(place: Option<RECT>) {
+    BIN.set(place);
+}
+
+/// Si, al soltarlo ahí, va a la papelera.
+fn on_bin(at: &POINTL) -> bool {
+    DISPOSABLE.get()
+        && BIN
+            .get()
+            .is_some_and(|r| (r.left..r.right).contains(&at.x) && (r.top..r.bottom).contains(&at.y))
+}
+
+/// Archivos y carpetas del disco. Una app instalada no: borrarla sería desinstalarla.
+fn is_disposable(data: &IDataObject) -> bool {
+    let wanted = SFGAO_FILESYSTEM | SFGAO_CANDELETE;
+    // SAFETY: `data` es válido mientras dura el arrastre. Aquí, que no tenga todos los
+    // atributos no es un error: vienen los que sí.
+    pins::dragged(data)
+        .and_then(|items| unsafe { items.GetAttributes(SIATTRIBFLAGS_AND, wanted) })
+        .is_ok_and(|has| has.contains(wanted))
+}
+
+fn files(data: &IDataObject) -> Vec<String> {
+    let Ok(items) = pins::dragged(data) else {
+        return Vec::new();
+    };
+    // SAFETY: Windows cede cada cadena y `take` la libera.
+    unsafe {
+        (0..items.GetCount().unwrap_or(0))
+            .filter_map(|i| {
+                let path = items.GetItemAt(i).ok()?.GetDisplayName(SIGDN_FILESYSPATH);
+                Some(pins::take(path.ok()?))
+            })
+            .collect()
+    }
 }
 
 /// Lo último que se ha soltado.
@@ -44,24 +89,31 @@ pub fn forget(hwnd: HWND) {
 
 /// «Enlace»: el cursor indica que no se mueve ni se copia el archivo.
 fn accept(at: &POINTL, effect: *mut DROPEFFECT) {
+    let bin = on_bin(at);
+    let wanted = if bin {
+        [DROPEFFECT_MOVE, DROPEFFECT_COPY, DROPEFFECT_LINK]
+    } else {
+        [DROPEFFECT_LINK, DROPEFFECT_COPY, DROPEFFECT_NONE]
+    };
     // SAFETY: Windows garantiza el puntero durante la llamada.
     unsafe {
-        *effect = [DROPEFFECT_LINK, DROPEFFECT_COPY]
+        *effect = wanted
             .into_iter()
             .find(|e| (*effect).contains(*e))
             .unwrap_or(DROPEFFECT_NONE)
     };
-    push(Event::DragOver(at.x as f32, at.y as f32));
+    push(Event::DragOver(at.x as f32, at.y as f32, bin));
 }
 
 impl IDropTarget_Impl for Target_Impl {
     fn DragEnter(
         &self,
-        _: Ref<IDataObject>,
+        data: Ref<IDataObject>,
         _: MODIFIERKEYS_FLAGS,
         at: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> Result<()> {
+        DISPOSABLE.set(data.as_ref().is_some_and(is_disposable));
         accept(at, effect);
         Ok(())
     }
@@ -83,6 +135,14 @@ impl IDropTarget_Impl for Target_Impl {
         at: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> Result<()> {
+        if on_bin(at) {
+            apps::recycle(data.as_ref().map(files).unwrap_or_default());
+            // Ya lo quitamos nosotros: con «mover», el Explorador lo borraría también.
+            // SAFETY: Windows garantiza el puntero durante la llamada.
+            unsafe { *effect = DROPEFFECT_NONE };
+            push(Event::DragLeave);
+            return Ok(());
+        }
         accept(at, effect);
         let targets = data.as_ref().map(pins::from_drop).unwrap_or_default();
         DROPPED.set(targets);
@@ -112,6 +172,42 @@ mod tests {
                 .unwrap();
             (take_dropped(), effect)
         }
+    }
+
+    #[test]
+    fn only_files_can_be_thrown_away() {
+        // SAFETY: COM iniciado en este hilo.
+        let _ = unsafe { OleInitialize(None) };
+        let data = |name: &str| -> IDataObject {
+            let item = pins::item(name).unwrap();
+            // SAFETY: ídem.
+            unsafe { item.BindToHandler(None, &BHID_DataObject) }.unwrap()
+        };
+        let file = std::env::temp_dir().join("slopuify-prueba-arrastre.txt");
+        std::fs::write(&file, "").unwrap();
+        let path = file.to_string_lossy().into_owned();
+        let dragged = data(&path);
+        assert!(is_disposable(&dragged));
+        assert_eq!(files(&dragged).len(), 1);
+        assert!(!is_disposable(&data(
+            "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"
+        )));
+
+        // Encima de la papelera se mueve; al lado, se ancla.
+        set_bin(Some(RECT {
+            left: 100,
+            top: 0,
+            right: 160,
+            bottom: 60,
+        }));
+        DISPOSABLE.set(true);
+        for (x, wanted) in [(120, DROPEFFECT_MOVE), (50, DROPEFFECT_LINK)] {
+            let mut effect = DROPEFFECT_MOVE | DROPEFFECT_LINK | DROPEFFECT_COPY;
+            accept(&POINTL { x, y: 20 }, &mut effect);
+            assert_eq!(effect, wanted);
+        }
+        set_bin(None);
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]

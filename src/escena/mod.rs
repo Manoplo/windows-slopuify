@@ -210,13 +210,13 @@ fn stage(
                 Event::Tap(x, y) => {
                     scene.tap(x, y);
                 }
-                Event::DragOver(x, y) => {
-                    scene.rack().incoming(true);
+                Event::DragOver(x, y, bin) => {
+                    scene.rack().incoming(true, bin);
                     scene.pointer(Some((x, y)))?;
                     wake = true;
                 }
                 Event::DragLeave => {
-                    scene.rack().incoming(false);
+                    scene.rack().incoming(false, false);
                     scene.pointer(None)?;
                     wake = true;
                 }
@@ -242,7 +242,7 @@ fn stage(
                     if event == Event::Second {
                         facts.update();
                         scene.second(&ui, &facts)?;
-                        wake = scene.watch_bin(&ui)?;
+                        wake = scene.watch_bin(&ui, false)?;
                     } else {
                         facts.update_app();
                         scene.front(&ui, &facts)?;
@@ -372,6 +372,7 @@ fn stage(
                     push(Event::Second);
                     wake = true;
                 }
+                Event::Bin => wake = scene.watch_bin(&ui, true)?,
                 Event::ToggleSearch => {
                     search.toggle();
                     push(Event::Search);

@@ -37,6 +37,8 @@ const CURRENT: &str = "current-theme.txt";
 pub const WM_RELOAD: u32 = WM_APP + 4;
 /// Los ajustes del tema puesto han cambiado.
 pub const WM_SETTINGS: u32 = WM_APP + 5;
+/// La papelera se ha llenado o vaciado.
+pub const WM_BIN: u32 = WM_APP + 6;
 /// Marca en la ventana de la escena mientras pone un tema. Si la escena muere, se va con
 /// ella: nadie se queda esperando.
 const BUSY: PCWSTR = w!("SlopuifyBusy");
@@ -112,6 +114,14 @@ fn app() -> Option<HWND> {
 pub fn reload_dock() -> bool {
     // SAFETY: un hwnd caducado solo hace fallar la llamada.
     app().is_some_and(|w| unsafe { PostMessageW(Some(w), WM_RELOAD, WPARAM(0), LPARAM(0)) }.is_ok())
+}
+
+/// Avisa a la escena de que mire cómo está la papelera.
+pub fn bin_changed() {
+    if let Some(window) = app() {
+        // SAFETY: un hwnd caducado solo hace fallar la llamada.
+        let _ = unsafe { PostMessageW(Some(window), WM_BIN, WPARAM(0), LPARAM(0)) };
+    }
 }
 
 /// Pone un tema: en la escena abierta o, si no la hay, abriendo una.
