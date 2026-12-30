@@ -559,6 +559,18 @@ fn solid(c: Rgb) -> Rgba {
     }
 }
 
+/// Cuánto se apaga la tarjeta mientras se pone un tema, y cuánto ocupa el logo de espera.
+const VEIL: u8 = 0xB8;
+const LOGO_SHARE: f32 = 0.5;
+
+fn shade(alpha: u8) -> Color {
+    Rgba {
+        a: alpha,
+        ..solid(Rgb::new(0, 0, 0))
+    }
+    .into()
+}
+
 fn veil(alpha: u8) -> Color {
     Rgba {
         a: alpha,
@@ -869,12 +881,13 @@ impl Panel {
             return Ok(());
         };
         let (pane, hues) = (&tile.pane, HUES[light.tile % 4].map(opaque));
-        let state = self.state(&tile.offer);
         self.ui.draw(&light.canvas, |pen| {
             let room = pen.px(HALO);
             let corners = pane.corners.map(|p| v2(p.x + room, p.y + room));
             let shape = pen.polygon(&corners, &pane.radii)?;
             let size = v2(pane.size.x + 2.0 * room, pane.size.y + 2.0 * room);
+            // Velo negro sobre la tarjeta: lo que hay debajo se ve apagado mientras tanto.
+            pen.fill(&shape, &pen.ink(shade(VEIL))?);
             let seconds = if animations() {
                 let seconds = light.since.elapsed().as_secs_f32();
                 loading::light(pen, &shape, size, &hues, seconds)?;
@@ -883,12 +896,11 @@ impl Panel {
                 loading::glow(pen, &shape, size, &hues)?;
                 loading::STILL
             };
-            // A la izquierda de «Poniendo…».
-            let (right, side) = (pane.size.x - pen.px(PAD), pen.px(34.0));
-            let wide = pen.measure(state, &style(14.0, 600, TEXT))?;
+            // En el centro de la tarjeta, a un tamaño que se adapta a su lado menor.
+            let side = pane.size.x.min(pane.size.y) * LOGO_SHARE;
             let at = v2(
-                room + right - wide - pen.px(10.0) - side,
-                room + pane.floor(right) - (pen.px(STRIP) + side) / 2.0,
+                room + (pane.size.x - side) / 2.0,
+                room + (pane.size.y - side) / 2.0,
             );
             loading::logo(pen, at, side, seconds)
         })
