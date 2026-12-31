@@ -29,6 +29,7 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::{
+            Direct2D::ID2D1Geometry,
             Dwm::*,
             Gdi::{
                 GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
@@ -90,6 +91,8 @@ const SLATE_LIT: Rgb = Rgb::new(0x2F, 0x3A, 0x4E);
 const TEXT: Rgb = Rgb::new(0xF2, 0xF5, 0xFA);
 const QUIET: Rgb = Rgb::new(0xA9, 0xB4, 0xC6);
 const WRONG: Rgb = Rgb::new(0xFF, 0x9E, 0x9E);
+/// For what cannot be undone.
+const DANGER: Rgb = Rgb::new(0xFF, 0x7B, 0x7B);
 /// Sobre los colores del logo.
 const DARK: Rgb = Rgb::new(0x0B, 0x10, 0x20);
 
@@ -321,11 +324,25 @@ struct Light {
     since: Instant,
 }
 
+/// What can be pressed in a sheet.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Spot {
+    /// The sheet itself.
+    Body,
+    /// The button that asks to delete the theme.
+    Bin,
+    /// The two answers to that question.
+    Keep,
+    Delete,
+}
+
 enum Busy {
     No,
     /// Con el aviso de si la escena no ha podido recibirlo.
     Opening(PathBuf, Instant, Receiver<String>),
     Restoring(Receiver<std::result::Result<String, String>>),
+    /// Deleting a theme.
+    Removing(PathBuf, Receiver<std::result::Result<(), String>>),
 }
 
 struct Panel {
@@ -366,6 +383,11 @@ struct Panel {
     pressed: Option<usize>,
     /// La elegida con el teclado.
     focus: Option<usize>,
+    /// Which part of the sheet is pointed at and pressed.
+    spot: Spot,
+    pressed_spot: Spot,
+    /// The sheet asking whether to delete its theme, and the answer chosen with the keyboard.
+    asking: Option<(usize, Spot)>,
 }
 
 thread_local! {
@@ -641,6 +663,9 @@ impl Panel {
             over: None,
             pressed: None,
             focus: None,
+            spot: Spot::Body,
+            pressed_spot: Spot::Body,
+            asking: None,
         };
         panel.read_dock();
         panel.load()?;
@@ -699,6 +724,7 @@ impl Panel {
 
         self.sheet.Children()?.RemoveAll()?;
         (self.over, self.pressed, self.focus) = (None, None, None);
+        self.asking = None;
         let (panes, _) = grid::arrange(offers.len(), 100.0, 100.0, 1.0);
         self.tiles = offers
             .into_iter()
@@ -1302,6 +1328,7 @@ impl Panel {
         match (&self.busy, offer) {
             (Busy::Opening(wanted, ..), Offer::Theme(r)) => *wanted == r.file,
             (Busy::Restoring(_), Offer::Windows(_)) => true,
+            (Busy::Removing(file, _), Offer::Theme(r)) => *file == r.file,
             // Lo han pedido desde el dock.
             (Busy::No, Offer::Theme(_)) => self.locked() && self.is_current(offer),
             _ => false,
@@ -1351,6 +1378,7 @@ impl Panel {
     fn state(&self, offer: &Offer) -> &'static str {
         match (offer, self.is_busy(offer), self.is_current(offer)) {
             (Offer::Broken(..), ..) => "No se puede poner",
+            (Offer::Theme(_), true, _) if matches!(self.busy, Busy::Removing(..)) => "Borrando…",
             (Offer::Theme(_), true, _) => "Poniendo…",
             (Offer::Theme(_), _, true) => "Puesto",
             (Offer::Theme(_), ..) => "Poner",
@@ -1381,6 +1409,13 @@ impl Panel {
         };
         let state = self.state(offer);
         let hues = HUES[i % 4].map(opaque);
+        let asking = self.asking.filter(|(tile, _)| *tile == i);
+        // It shows up when needed: a row of bins would be the first thing seen.
+        let bin = self.can_delete(i)
+            && (self.over == Some(i)
+                || self.focus == Some(i)
+                || matches!(offer, Offer::Broken(..)));
+        let spot = (self.over == Some(i)).then_some(self.spot);
         self.ui.draw(cover, |pen| {
             let shape = pen.polygon(&pane.corners, &pane.radii)?;
             let strip = pen.px(STRIP);
@@ -1427,32 +1462,114 @@ impl Panel {
                 let x = w - pad - wide - pen.px(8.0);
                 pen.write("\u{E73E}", at(x), &tick, Align::Right)?;
             }
+            if let Some((_, chosen)) = asking {
+                let chosen = (self.focus == Some(i)).then_some(chosen);
+                return ask(pen, pane, &shape, name, current, spot, chosen);
+            }
+            if bin {
+                let (at, side) = pane.bin(pen.scale);
+                let lit = spot == Some(Spot::Bin);
+                let back = if lit { opaque(DANGER) } else { shade(0xA0) };
+                pen.round(at.x, at.y, side, side, pen.px(10.0), back)?;
+                let mut symbol = style(16.0, 400, if lit { DARK } else { TEXT });
+                symbol.font = Some("Segoe Fluent Icons".into());
+                let middle = v2(at.x + side / 2.0, at.y + side / 2.0);
+                pen.write("\u{E74D}", middle, &symbol, Align::Center)?;
+            }
             Ok(())
         })
+    }
+
+    /// The file of the theme in that sheet, even if it has errors.
+    fn file(&self, i: usize) -> Option<&PathBuf> {
+        self.seen.get(i).map(|(file, _)| file)
+    }
+
+    fn can_delete(&self, i: usize) -> bool {
+        !self.locked()
+            && self
+                .file(i)
+                .is_some_and(|f| themes::own_folder(f).is_some())
+    }
+
+    /// Opens or closes the question in a sheet.
+    fn ask_about(&mut self, tile: Option<usize>) -> Result<()> {
+        // Deleting is never the answer by default.
+        let before = std::mem::replace(&mut self.asking, tile.map(|i| (i, Spot::Keep)));
+        self.spot = Spot::Body;
+        for i in before.map(|(i, _)| i).into_iter().chain(tile) {
+            self.paint_cover(i)?;
+            self.lift(i)?;
+        }
+        Ok(())
+    }
+
+    fn delete(&mut self, i: usize) -> Result<()> {
+        self.ask_about(None)?;
+        let Some(file) = self.file(i).filter(|_| self.can_delete(i)).cloned() else {
+            return Ok(());
+        };
+        self.problem = None;
+        // If it is on, Windows has to be restored first, and that takes a couple of seconds.
+        let (done, result) = channel();
+        let (hwnd, theme) = (self.hwnd.0 as usize, file.clone());
+        std::thread::spawn(move || {
+            let _ = done.send(session::remove_theme(&theme));
+            // SAFETY: if the window is gone, the message is simply lost.
+            let _ =
+                unsafe { PostMessageW(Some(HWND(hwnd as _)), WM_RESTORED, WPARAM(0), LPARAM(0)) };
+        });
+        self.busy = Busy::Removing(file, result);
+        self.paint_state()
     }
 
     fn can_use(&self, offer: &Offer) -> bool {
         !self.locked() && !self.is_current(offer) && !matches!(offer, Offer::Broken(..))
     }
 
-    fn at(&self, x: f32, y: f32) -> Option<usize> {
+    fn at(&self, x: f32, y: f32) -> (Option<usize>, Spot) {
+        let nothing = (None, Spot::Body);
         let (corner, side) = options::corner(self.ui.scale, self.size.x);
         if (corner.x..corner.x + side).contains(&x) && (corner.y..corner.y + side).contains(&y) {
-            return Some(self.tiles.len());
+            return (Some(self.tiles.len()), Spot::Body);
         }
         let (x, y) = (x - self.ui.px(MARGIN), y - self.ui.px(HEADER));
         if y < 0.0 {
-            return None;
+            return nothing;
         }
         let y = y + self.scroll;
-        self.tiles.iter().position(|t| t.pane.contains(x, y))
+        let Some(i) = self.tiles.iter().position(|t| t.pane.contains(x, y)) else {
+            return nothing;
+        };
+        let pane = &self.tiles[i].pane;
+        let inside = |(at, size): (Vector2, Vector2)| {
+            let (x, y) = (x - pane.at.x - at.x, y - pane.at.y - at.y);
+            (0.0..size.x).contains(&x) && (0.0..size.y).contains(&y)
+        };
+        let spot = if self.asking.is_some_and(|(tile, _)| tile == i) {
+            let [keep, delete] = pane.answers(self.ui.scale);
+            match (inside(keep), inside(delete)) {
+                (true, _) => Spot::Keep,
+                (_, true) => Spot::Delete,
+                _ => Spot::Body,
+            }
+        } else {
+            let (at, side) = pane.bin(self.ui.scale);
+            if self.can_delete(i) && inside((at, v2(side, side))) {
+                Spot::Bin
+            } else {
+                Spot::Body
+            }
+        };
+        (Some(i), spot)
     }
 
-    fn point(&mut self, over: Option<usize>) -> Result<()> {
-        if self.over == over {
+    fn point(&mut self, (over, spot): (Option<usize>, Spot)) -> Result<()> {
+        if (self.over, self.spot) == (over, spot) {
             return Ok(());
         }
-        let before = std::mem::replace(&mut self.over, over);
+        self.spot = spot;
+        let before = std::mem::replace(&mut self.over, over).filter(|i| Some(*i) != over);
         for i in before.into_iter().chain(over) {
             self.paint_cover(i)?;
             self.lift(i)?;
@@ -1465,7 +1582,8 @@ impl Panel {
         let Some(tile) = self.tiles.get(i) else {
             return Ok(());
         };
-        let usable = self.can_use(&tile.offer);
+        let asking = self.asking.is_some_and(|(tile, _)| tile == i);
+        let usable = self.can_use(&tile.offer) && !asking;
         let to = match (usable && self.over == Some(i), self.pressed == Some(i)) {
             (true, true) => 0.992,
             (true, false) => 1.012,
@@ -1567,7 +1685,15 @@ impl Panel {
                     changed = true;
                 }
             }
-            Busy::No => {}
+            Busy::No | Busy::Removing(..) => {}
+        }
+        if let Busy::Removing(_, result) = &self.busy
+            && let Ok(result) = result.try_recv()
+        {
+            self.problem = result.err();
+            self.busy = Busy::No;
+            changed = true;
+            self.refresh()?;
         }
         let locked = self.locked();
         changed |= std::mem::replace(&mut self.dimmed, locked) != locked;
@@ -1619,7 +1745,7 @@ impl Panel {
     /// El ratón está en ese punto, o fuera de la ventana.
     fn mouse(&mut self, at: Option<(f32, f32)>) -> Result<()> {
         let Some(o) = &mut self.options else {
-            let over = at.and_then(|(x, y)| self.at(x, y));
+            let over = at.map_or((None, Spot::Body), |(x, y)| self.at(x, y));
             return self.point(over);
         };
         let over = at.and_then(|(x, y)| o.zones.iter().find(|z| z.contains(x, y)));
@@ -1639,7 +1765,7 @@ impl Panel {
             }
             return Ok(());
         }
-        self.pressed = self.over;
+        (self.pressed, self.pressed_spot) = (self.over, self.spot);
         // Con el ratón, el marco del teclado sobra.
         if let Some(i) = self.focus.take() {
             self.paint_cover(i)?;
@@ -1658,8 +1784,15 @@ impl Panel {
         if let Some(i) = pressed {
             self.lift(i)?;
         }
-        match self.over {
-            Some(i) if pressed == Some(i) => self.use_tile(i),
+        if pressed.is_none() || pressed != self.over || self.pressed_spot != self.spot {
+            return Ok(());
+        }
+        match (pressed, self.spot) {
+            (Some(i), Spot::Bin) => self.ask_about(Some(i)),
+            (Some(i), Spot::Delete) => self.delete(i),
+            // While it asks, anywhere else means no.
+            _ if self.asking.is_some() => self.ask_about(None),
+            (Some(i), _) => self.use_tile(i),
             _ => Ok(()),
         }
     }
@@ -1668,6 +1801,8 @@ impl Panel {
     fn clickable(&self) -> bool {
         match (&self.options, self.over) {
             (Some(o), _) => o.over.is_some(),
+            _ if self.spot != Spot::Body => true,
+            _ if self.asking.is_some() => false,
             (None, Some(i)) => self.tiles.get(i).is_none_or(|t| self.can_use(&t.offer)),
             _ => false,
         }
@@ -1718,9 +1853,30 @@ impl Panel {
             o.focus = o.zones.get(to).map(|z| z.act);
             return self.paint_options();
         }
+        if let Some((i, chosen)) = self.asking {
+            match key {
+                VK_ESCAPE => return self.ask_about(None),
+                VK_RETURN | VK_SPACE if chosen == Spot::Delete => return self.delete(i),
+                VK_RETURN | VK_SPACE => return self.ask_about(None),
+                VK_LEFT | VK_RIGHT | VK_TAB => {
+                    let other = match chosen {
+                        Spot::Delete => Spot::Keep,
+                        _ => Spot::Delete,
+                    };
+                    self.asking = Some((i, other));
+                    self.focus = Some(i);
+                    return self.paint_cover(i);
+                }
+                _ => return Ok(()),
+            }
+        }
         // El último es el botón de ajustes.
         let last = self.tiles.len();
         let from = self.focus;
+        if key == VK_DELETE {
+            let tile = from.filter(|i| self.can_delete(*i));
+            return tile.map_or(Ok(()), |i| self.ask_about(Some(i)));
+        }
         let to = match (key, from) {
             (VK_RETURN | VK_SPACE, Some(i)) => return self.use_tile(i),
             (VK_ESCAPE, _) => None,
@@ -1745,6 +1901,62 @@ impl Panel {
         }
         Ok(())
     }
+}
+
+/// Asks in the sheet itself whether to delete its theme.
+fn ask(
+    pen: &Pen,
+    pane: &Pane,
+    shape: &ID2D1Geometry,
+    name: &str,
+    current: bool,
+    over: Option<Spot>,
+    focus: Option<Spot>,
+) -> Result<()> {
+    pen.fill(shape, &pen.ink(shade(0xDC))?);
+    let answers = pane.answers(pen.scale);
+    let middle = pane.size.x / 2.0;
+    let wide = pane.size.x - 2.0 * pen.px(PAD);
+    let note = if current {
+        "Se restaurará tu Windows y se borrarán sus archivos y ajustes. No se puede deshacer."
+    } else {
+        "Se borrarán sus archivos y ajustes. No se puede deshacer."
+    };
+    let text = style(14.0, 400, QUIET);
+    let lines = wrap(pen, note, &text, wide)?;
+    let step = pen.px(20.0);
+    let mut y = answers[0].0.y - pen.px(28.0) - lines.len() as f32 * step;
+    let title = style(19.0, 600, TEXT);
+    let question = options::fit(pen, &format!("¿Borrar «{name}»?"), &title, wide)?;
+    pen.write(
+        &question,
+        v2(middle, y - pen.px(10.0)),
+        &title,
+        Align::Center,
+    )?;
+    for line in &lines {
+        y += step;
+        pen.write(line, v2(middle, y), &text, Align::Center)?;
+    }
+    for ((at, size), (spot, label)) in answers
+        .into_iter()
+        .zip([(Spot::Keep, "Cancelar"), (Spot::Delete, "Borrar")])
+    {
+        let lit = over == Some(spot);
+        let (back, color) = match (spot, lit) {
+            (Spot::Delete, true) => (opaque(WRONG), DARK),
+            (Spot::Delete, false) => (opaque(DANGER), DARK),
+            (_, true) => (veil(0x38), TEXT),
+            _ => (veil(0x20), TEXT),
+        };
+        pen.round(at.x, at.y, size.x, size.y, pen.px(10.0), back)?;
+        if focus == Some(spot) {
+            options::ring(pen, at, size, 10.0)?;
+        }
+        let middle = v2(at.x + size.x / 2.0, at.y + size.y / 2.0);
+        pen.write(label, middle, &style(14.0, 600, color), Align::Center)?;
+    }
+    Ok(())
 }
 
 /// Parte un texto en líneas que quepan en `width`.

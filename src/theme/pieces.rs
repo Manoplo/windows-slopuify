@@ -728,6 +728,7 @@ fn fade() -> u32 {
 pub enum Layer {
     Glow(Glow),
     Cutout(Cutout),
+    Polygon(Polygon),
     Stroke(Stroke),
 }
 
@@ -748,7 +749,8 @@ pub struct Glow {
     pub seconds: u32,
 }
 
-/// Forma de color plano, como cortada con tijera.
+/// Forma orgánica de color plano, como cortada con tijera: una nube, una hoja, una colina.
+/// Su contorno siempre se suaviza; para esquinas y lados rectos, usa «polygon».
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Cutout {
@@ -760,8 +762,9 @@ pub struct Cutout {
     pub y: f32,
     #[schemars(range(min = 0.01, max = 1.5))]
     pub radius: f32,
-    /// Silueta: cuánto se aleja del centro en cada dirección, girando. 1 es `radius`.
-    /// Todo 1 da un círculo; alternar 1.1 y 0.6, una estrella.
+    /// Silueta: cuánto se aleja del centro en cada dirección. 1 es `radius`. El primer
+    /// valor apunta a la derecha y los demás giran como las agujas del reloj, repartidos por
+    /// igual. Todo 1 da un círculo; alternar 1.1 y 0.6, una estrella blanda.
     #[schemars(length(min = 3, max = 48), inner(range(min = 0.1, max = 2)))]
     pub outline: Vec<f32>,
     /// Grados que se balancea.
@@ -776,12 +779,47 @@ pub struct Cutout {
     pub enter: Option<Enter>,
 }
 
-/// Trazo suave que pasa por varios puntos.
+/// Figura de color plano con lados rectos: un tejado, una torre, un rayo de luz, una franja.
+/// Todas sus medidas son fracciones de la altura de la pantalla, así que conserva su forma
+/// en cualquier monitor.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Polygon {
+    pub color: Rgba,
+    /// Su punto de referencia, en fracciones de la pantalla. Varias figuras con el mismo
+    /// `x` e `y` forman un solo dibujo que no se descuadra.
+    #[schemars(range(min = -1, max = 2))]
+    pub x: f32,
+    #[schemars(range(min = -1, max = 2))]
+    pub y: f32,
+    /// Vértices [x, y] en orden, contados desde el punto de referencia: hacia la derecha y
+    /// hacia abajo, en fracciones de la altura. [0.1, 0] está a un 10 % de la altura a la
+    /// derecha.
+    #[schemars(length(min = 3, max = 64), inner(inner(range(min = -2, max = 2))))]
+    pub points: Vec<[f32; 2]>,
+    /// Radio de las esquinas, también en fracciones de la altura. 0 las deja en punta.
+    #[schemars(range(min = 0, max = 0.5))]
+    #[serde(default)]
+    pub round: f32,
+    /// Grados que se balancea alrededor de su punto de referencia.
+    #[schemars(range(min = -180, max = 180))]
+    #[serde(default)]
+    pub swing: f32,
+    /// Lo que tarda en ir y volver.
+    #[schemars(range(min = 5, max = 600))]
+    #[serde(default = "seconds")]
+    pub seconds: u32,
+    #[serde(default)]
+    pub enter: Option<Enter>,
+}
+
+/// Trazo suave que pasa por varios puntos. Sus extremos son siempre redondos: para una
+/// franja de extremos rectos, usa «polygon».
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Stroke {
     pub color: Rgba,
-    /// Grosor, en píxeles lógicos.
+    /// Grosor, en píxeles lógicos: no crece con la pantalla, al contrario que los puntos.
     #[schemars(range(min = 0.5, max = 80))]
     pub width: f32,
     /// Puntos [x, y].

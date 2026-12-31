@@ -2,7 +2,7 @@
 
 use slopuify::{
     desktop,
-    theme::{Background as Spec, Cutout, Glow, Layer, Rgba, Stroke},
+    theme::{Background as Spec, Cutout, Glow, Layer, Polygon, Rgba, Stroke},
 };
 use windows::{
     UI::Composition::{Desktop::DesktopWindowTarget, *},
@@ -53,6 +53,10 @@ impl Background {
                 }
                 Layer::Cutout(c) => {
                     let v = cutout(ui, size, c, &layers)?;
+                    moving.push((v, SWAY));
+                }
+                Layer::Polygon(p) => {
+                    let v = polygon(ui, size, p, &layers)?;
                     moving.push((v, SWAY));
                 }
                 Layer::Stroke(s) => stroke(ui, size, s, &layers)?,
@@ -159,17 +163,56 @@ fn cutout(ui: &Ui, screen: Vector2, c: &Cutout, layers: &VisualCollection) -> Re
     let at = v3(c.x * screen.x - side / 2.0, c.y * screen.y - side / 2.0);
     ui.enter(&v.cast()?, at, c.enter.as_ref())?;
 
-    if c.swing != 0.0 {
-        let sway = ui.c.CreateScalarKeyFrameAnimation()?;
-        let ease = ui.sway()?;
-        for (at, angle) in [(0.0, 0.0), (0.5, c.swing), (1.0, 0.0)] {
-            sway.InsertKeyFrameWithEasingFunction(at, angle, &ease)?;
-        }
-        sway.SetDuration(ms(c.seconds as u64 * 1000))?;
-        sway.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
-        v.StartAnimation(&HSTRING::from(SWAY), &sway)?;
-    }
+    swing(ui, &v, c.swing, c.seconds)?;
     Ok(v)
+}
+
+fn polygon(
+    ui: &Ui,
+    screen: Vector2,
+    p: &Polygon,
+    layers: &VisualCollection,
+) -> Result<SpriteVisual> {
+    let points = figure(p, screen.y);
+    // The texture is just the figure's box, plus a pixel for the smoothed edge.
+    let bounds = |pick: fn(&Vector2) -> f32| {
+        let (low, high) = points
+            .iter()
+            .map(pick)
+            .fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v), b.max(v)));
+        (low.floor() - 1.0, (high - low).ceil() + 3.0)
+    };
+    let ((left, w), (top, h)) = (bounds(|p| p.x), bounds(|p| p.y));
+    let shape = ui.canvas(w, h)?;
+    ui.draw(&shape, |pen| {
+        let local: Vec<_> = points.iter().map(|p| v2(p.x - left, p.y - top)).collect();
+        let outline = pen.polygon(&local, &vec![p.round * screen.y; local.len()])?;
+        pen.fill(&outline, &pen.ink(p.color.into())?);
+        Ok(())
+    })?;
+    let v = shape.visual;
+    // It swings around its reference point, which may be outside the figure.
+    v.SetCenterPoint(v3(-left, -top))?;
+    layers.InsertAtTop(&v)?;
+    let at = v3(p.x * screen.x + left, p.y * screen.y + top);
+    ui.enter(&v.cast()?, at, p.enter.as_ref())?;
+    swing(ui, &v, p.swing, p.seconds)?;
+    Ok(v)
+}
+
+/// Rocks a layer back and forth forever. With 0 degrees it stays still.
+fn swing(ui: &Ui, v: &SpriteVisual, degrees: f32, seconds: u32) -> Result<()> {
+    if degrees == 0.0 {
+        return Ok(());
+    }
+    let sway = ui.c.CreateScalarKeyFrameAnimation()?;
+    let ease = ui.sway()?;
+    for (at, angle) in [(0.0, 0.0), (0.5, degrees), (1.0, 0.0)] {
+        sway.InsertKeyFrameWithEasingFunction(at, angle, &ease)?;
+    }
+    sway.SetDuration(ms(seconds as u64 * 1000))?;
+    sway.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+    v.StartAnimation(&HSTRING::from(SWAY), &sway)
 }
 
 fn stroke(ui: &Ui, screen: Vector2, s: &Stroke, layers: &VisualCollection) -> Result<()> {

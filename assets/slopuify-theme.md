@@ -32,7 +32,7 @@ Nada más: ni saludo, ni explicaciones, ni propuestas todavía. Pregúntala aunq
 |---|---|---|
 | Color y luz | claro u oscuro, y el color protagonista | `windows`, `background.color` |
 | Material | cristal, papel o plástico liso, relieve suave | `materials` |
-| Fondo | liso, luces que se mueven, formas recortadas, un trazo dibujado, o una imagen suya | `background`, `wallpaper` |
+| Fondo | liso, luces que se mueven, un dibujo hecho con formas y trazos, o una imagen suya | `background`, `wallpaper` |
 | Dock | en qué borde, y si es una pieza flotante o va de lado a lado | `edge`, `length`, `margin` |
 | Iconos | a color, impresos en una tinta o sobre placas; y si al señalarlos crecen, se asoman o casi no se mueven | `icons`, `hover`, `click` |
 | Barra | sin barra, o una arriba o abajo con hora y datos | pieza `bar` |
@@ -54,11 +54,12 @@ No preguntes nada más: tamaños, márgenes, sombras y tiempos son cosa tuya. Ta
 2. `slop new "Nombre"` crea la carpeta y dice en qué ruta escribir el `theme.json`. No lo guardes en otro sitio ni cambies los themes que ya existen.
 3. Escríbelo, con `"$schema": "../theme.schema.json"`, `"version": 2` y una `description` de una frase: es lo que leerá el próximo agente para no repetirlo.
 4. `slop validate <theme.json>` lista todos los errores a la vez. Corrige hasta que diga `OK`.
-5. `slop preview <theme.json> <imagen.png>` lo dibuja a 1920×1080. **Abre la imagen y mírala.** Guárdala en una carpeta temporal, no en la del theme. Revisa:
+5. `slop preview <theme.json> <imagen.png>` lo dibuja al tamaño de la pantalla de la persona. **Abre la imagen y mírala.** Guárdala en una carpeta temporal, no en la del theme. Revisa:
    - que todo se lee, también lo pequeño y lo que va sobre el fondo;
    - que nada se pisa, se corta ni queda pegado al borde de su tarjeta;
    - que se reconoce la temática sin leer el nombre, y que no parece otro theme con los colores cambiados.
 6. Corrige y vuelve a mirar, al menos una vez. Si no puedes ver imágenes, dilo al entregar.
+7. Míralo también en otra pantalla: `slop preview <theme.json> <imagen.png> 1366x768`, o `2560x1440` si la suya es pequeña. Las tarjetas no pueden pisarse ni el dibujo descuadrarse.
 
 La imagen no enseña el desenfoque del cristal ni el movimiento, y las apps del dock son de muestra.
 
@@ -69,9 +70,29 @@ La imagen no enseña el desenfoque del cristal ni el movimiento, y las apps del 
 - Las medidas son píxeles a escala 100 %. Dentro de una tarjeta se cuentan desde su esquina; la `y` de un texto es su centro.
 - El cristal necesita algo detrás que desenfocar, y `windows.transparency` en `true`.
 - El relieve sale de dos sombras contrarias y un relleno igual que el fondo.
-- Usa tipografías que vengan con Windows: Segoe UI Variable Display, Bahnschrift, Georgia, Sitka Display, Constantia, Consolas, Cascadia Mono, Ink Free, Impact…
+- Usa tipografías que vengan con Windows: Segoe UI Variable Display, Bahnschrift, Cambria, Palatino Linotype, Georgia, Sitka Display, Constantia, Consolas, Cascadia Mono, Ink Free, Impact…
+- En Georgia, Sitka Display y Constantia los números suben y bajan de la línea. Quedan bien en una frase; para una hora grande con algo debajo, usa otra, como Cambria o Palatino Linotype.
 - Una imagen de fondo tiene que ser de la persona o hecha por ti, estar en la carpeta del theme y pesar menos de 20 MB. No descargues nada con derechos.
 - `slop` solo admite datos: ni programas, ni direcciones web, ni archivos de fuera de la carpeta.
+
+### Para dibujar en el fondo
+
+Se puede dibujar casi cualquier cosa plana: un faro, un abeto, una ciudad. Va en `background.layers`, de atrás adelante y con **16 capas como mucho**, así que decide antes qué piezas necesita.
+
+- `polygon`: lados rectos. Tejados, torres, franjas, rayos de luz. Los vértices se cuentan desde un punto de referencia, en fracciones de la altura de la pantalla. `round` redondea las esquinas.
+- `cutout`: formas orgánicas. Nubes, colinas, hojas, y círculos con todo 1. El primer valor de `outline` apunta a la derecha, los demás giran como las agujas del reloj, y el contorno siempre se suaviza.
+- `stroke`: líneas a mano. Los extremos son siempre redondos y el grosor va en píxeles, así que no crece con la pantalla.
+- `glow`: luz difusa, que puede moverse.
+
+Un triángulo de color:
+
+```json
+{ "type": "polygon", "color": "#A6463DFF", "x": 0.79, "y": 0.7, "points": [[0, -0.49], [0.036, -0.44], [-0.036, -0.44]] }
+```
+
+- Un dibujo de varias piezas lleva el mismo `x` e `y` en todas: así no se descuadra en ninguna pantalla.
+- No completes un dibujo del fondo con tarjetas. Las tarjetas van en píxeles y el fondo en fracciones, y en otra pantalla se separan.
+- Los iconos de las apps son los de Windows. Se les puede dar una tinta o una placa, no otra imagen.
 
 ## 3. Entregar
 
@@ -80,6 +101,8 @@ Enseña la imagen, di en una o dos frases qué has hecho y pregunta: «¿Lo pong
 - **Si dice que sí:** `slop open <theme.json>`. Cambia el escritorio de la persona, así que nunca lo hagas sin que lo diga.
 - **Si quiere cambios:** edita, valida, mira la imagen y vuelve a enseñarla.
 - También le aparece en la ventana de Slopuify, con los demás. Para volver a su Windows de siempre: «Restaurar», ahí mismo, o `slop restore`.
+
+- **Si pide borrar un theme creado:** `slop remove <nombre>` borra sus archivos y todo su rastro, y si está puesto restaura Windows antes. No se puede deshacer: hazlo solo cuando lo pida, y confirma cuál.
 
 ## Si no puedes ejecutar programas en su equipo
 

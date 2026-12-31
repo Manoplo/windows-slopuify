@@ -85,6 +85,15 @@ pub fn blob(cx: f32, cy: f32, r: f32, outline: &[f32]) -> Vec<Vector2> {
         .collect()
 }
 
+/// Corners of a `polygon` layer in pixels, measured from its reference point. Both axes use
+/// the screen height, so the figure keeps its proportions on any monitor.
+pub fn figure(p: &slopuify::theme::Polygon, height: f32) -> Vec<Vector2> {
+    p.points
+        .iter()
+        .map(|[x, y]| v2(x * height, y * height))
+        .collect()
+}
+
 /// Lo que nos cuenta Windows. `wndproc` solo apunta; el bucle principal actúa. Así
 /// Windows nunca nos llama en mitad de un cambio.
 #[derive(Clone, Copy, PartialEq)]

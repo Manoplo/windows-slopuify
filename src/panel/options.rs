@@ -165,7 +165,7 @@ fn symbols(size: f32, color: slopuify::theme::Rgb) -> slopuify::theme::TextStyle
 }
 
 /// El marco de lo elegido con el teclado.
-fn ring(pen: &Pen, at: Vector2, size: Vector2, radius: f32) -> Result<()> {
+pub fn ring(pen: &Pen, at: Vector2, size: Vector2, radius: f32) -> Result<()> {
     let shape = pen.polygon(&box_of(at, size), &[radius * pen.scale; 4])?;
     pen.outline(&shape, &pen.ink(opaque(TEXT))?, pen.px(2.0));
     Ok(())
@@ -674,7 +674,7 @@ pub fn paint_picker(
 }
 
 /// El texto, cortado con puntos suspensivos si no cabe.
-fn fit(pen: &Pen, text: &str, style: &TextStyle, width: f32) -> Result<String> {
+pub fn fit(pen: &Pen, text: &str, style: &TextStyle, width: f32) -> Result<String> {
     if pen.measure(text, style)? <= width {
         return Ok(text.into());
     }

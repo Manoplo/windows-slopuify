@@ -5,7 +5,7 @@
 
 use std::{
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, PoisonError},
 };
 
@@ -14,8 +14,8 @@ use windows::{
     Win32::{
         Foundation::{ERROR_FILE_NOT_FOUND, LPARAM, WIN32_ERROR, WPARAM},
         System::Registry::{
-            HKEY_CURRENT_USER, REG_BINARY, REG_DWORD, REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_ANY,
-            RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+            HKEY_CURRENT_USER, REG_BINARY, REG_DWORD, REG_SZ, REG_VALUE_TYPE, RRF_NOEXPAND,
+            RRF_RT_ANY, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
         },
         UI::WindowsAndMessaging::{
             HWND_BROADCAST, SMTO_ABORTIFHUNG, SPI_GETDESKWALLPAPER, SPI_SETDESKWALLPAPER,
@@ -90,6 +90,30 @@ impl RegValue {
             kind: REG_DWORD.0,
             data: value.to_le_bytes().to_vec(),
         }
+    }
+
+    pub fn string(value: &str) -> Self {
+        Self {
+            kind: REG_SZ.0,
+            data: value
+                .encode_utf16()
+                .chain([0])
+                .flat_map(u16::to_le_bytes)
+                .collect(),
+        }
+    }
+
+    /// The value as text, without its final zero.
+    fn text(&self) -> String {
+        let units: Vec<u16> = self
+            .data
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| u16::from_le_bytes(*b))
+            .take_while(|u| *u != 0)
+            .collect();
+        String::from_utf16_lossy(&units)
     }
 
     pub fn binary(data: Vec<u8>) -> Self {
@@ -220,13 +244,74 @@ pub fn announce_colors() {
     }
 }
 
+const WALLPAPERS: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Wallpapers";
+/// Windows keeps the last five backgrounds to offer them again in its settings.
+const RECENT: std::ops::Range<usize> = 0..5;
+
+/// Takes the images in that folder out of Windows' list of recent backgrounds.
+pub fn forget_wallpapers(folder: &Path) -> io::Result<()> {
+    let name = |i| format!("BackgroundHistoryPath{i}");
+    let mut kept = Vec::new();
+    let mut found = false;
+    for i in RECENT {
+        let Some(value) = read_registry(WALLPAPERS, &name(i))? else {
+            continue;
+        };
+        if is_inside(&value.text(), folder) {
+            found = true;
+        } else {
+            kept.push(value);
+        }
+    }
+    if !found {
+        return Ok(());
+    }
+    // The rest move up, so that no gap is left in the list.
+    for i in RECENT {
+        write_registry(WALLPAPERS, &name(i), kept.get(i))?;
+    }
+    Ok(())
+}
+
+/// Windows paths ignore case, and it writes the ones in that list in lowercase.
+fn is_inside(file: &str, folder: &Path) -> bool {
+    let folder = folder.to_string_lossy().to_lowercase();
+    file.to_lowercase()
+        .strip_prefix(&folder)
+        .is_some_and(|rest| rest.starts_with('\\'))
+}
+
 /// El fondo es una presentación o Contenido destacado. Solo sabemos reponer la
 /// imagen que se ve ahora, no ese modo.
 pub fn wallpaper_rotates() -> bool {
-    let key = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Wallpapers";
-    let kind = read_registry(key, "BackgroundType").ok().flatten();
+    let kind = read_registry(WALLPAPERS, "BackgroundType").ok().flatten();
     [2, 3]
         .map(RegValue::dword)
         .iter()
         .any(|v| kind.as_ref() == Some(v))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_images_of_that_theme_are_forgotten() {
+        let folder = Path::new(r"C:\Datos\themes\faro");
+        assert!(is_inside(r"c:\datos\themes\faro\foto.png", folder));
+        assert!(!is_inside(r"c:\datos\themes\faro-rojo\foto.png", folder));
+        assert!(!is_inside(r"c:\windows\web\img.jpg", folder));
+        assert!(!is_inside("", folder));
+    }
+
+    #[test]
+    fn registry_text_stops_at_its_zero() {
+        let data = "ñu\0x".encode_utf16().flat_map(u16::to_le_bytes);
+        let value = RegValue {
+            kind: 1,
+            data: data.collect(),
+        };
+        assert_eq!(value.text(), "ñu");
+        assert_eq!(RegValue::string("año").text(), "año");
+    }
 }

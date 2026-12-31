@@ -15,6 +15,8 @@ use slopuify::{
     themes::{self, Loaded},
 };
 
+use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+
 const HELP: &str = "\
 slop: herramientas para temas de Slopuify
 
@@ -22,8 +24,10 @@ slop: herramientas para temas de Slopuify
   slop themes                  lista los temas que hay y cómo es cada uno
   slop new <nombre>            prepara la carpeta de un tema nuevo
   slop validate <theme.json>   comprueba un tema y lista todos sus errores
-  slop preview <theme.json> <imagen.png>   dibuja el tema en una imagen
+  slop preview <theme.json> <imagen.png> [ancho x alto]
+                               lo dibuja en una imagen; por defecto, del tamaño de esta pantalla
   slop open <tema>             lo pone, como al pulsarlo en la ventana
+  slop remove <tema>           borra un tema creado y todo su rastro; no se puede deshacer
   slop skill install|remove    enseña a los agentes de este equipo a crear temas
   slop apply <theme.json>      aplica el tema a Windows, guardando antes lo que había
   slop restore                 cierra Slopuify y deja Windows como estaba
@@ -61,7 +65,13 @@ fn main() -> ExitCode {
         }
         ["new", name] => themes::create(name)
             .map(|file| println!("Escribe el tema en:\n{}", file.display())),
-        ["preview", theme, image] => preview(theme, image),
+        ["preview", theme, image] => preview(theme, image, &own_screen()),
+        ["preview", theme, image, size] => preview(theme, image, size),
+        ["remove", theme] => themes::locate(theme).and_then(|file| {
+            session::remove_theme(&file)?;
+            println!("borrado: {}", themes::folder(&file));
+            Ok(())
+        }),
         ["open", theme] => open(theme),
         ["apply", path] => Theme::load(Path::new(path))
             .map_err(|e| e.to_string())
@@ -109,8 +119,18 @@ fn list() {
     }
 }
 
+/// This PC's main screen, in logical pixels: the ones themes are measured in. This program does
+/// not declare itself DPI aware, so Windows already divides them by the scale.
+fn own_screen() -> String {
+    // SAFETY: read-only queries.
+    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    let size = format!("{w}x{h}");
+    themes::screen(&size).map_or("1920x1080".into(), |_| size)
+}
+
 /// Lo dibuja la app, que es la que sabe: aquí solo se le pide.
-fn preview(theme: &str, image: &str) -> Result<(), String> {
+fn preview(theme: &str, image: &str, size: &str) -> Result<(), String> {
+    themes::screen(size)?;
     let theme = Loaded::find(theme)?.file;
     let image = std::path::absolute(image).map_err(|e| e.to_string())?;
     let exe = session::app_exe().map_err(|e| e.to_string())?;
@@ -119,6 +139,7 @@ fn preview(theme: &str, image: &str) -> Result<(), String> {
     let done = Command::new(&exe)
         .arg("--preview")
         .args([&theme, &image])
+        .arg(size)
         .output()
         .map_err(|e| format!("no se pudo abrir {}: {e}", exe.display()))?;
     if !done.status.success() {
@@ -131,7 +152,7 @@ fn preview(theme: &str, image: &str) -> Result<(), String> {
             exe.display()
         ));
     }
-    println!("imagen guardada: {}", image.display());
+    println!("imagen guardada ({size}): {}", image.display());
     Ok(())
 }
 

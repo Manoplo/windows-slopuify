@@ -678,7 +678,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Forma de color plano, como cortada con tijera.",
+          "description": "Forma orgánica de color plano, como cortada con tijera: una nube, una hoja, una colina.\nSu contorno siempre se suaviza; para esquinas y lados rectos, usa «polygon».",
           "properties": {
             "color": {
               "$ref": "#/$defs/Rgba"
@@ -694,7 +694,7 @@
               ]
             },
             "outline": {
-              "description": "Silueta: cuánto se aleja del centro en cada dirección, girando. 1 es `radius`.\nTodo 1 da un círculo; alternar 1.1 y 0.6, una estrella.",
+              "description": "Silueta: cuánto se aleja del centro en cada dirección. 1 es `radius`. El primer\nvalor apunta a la derecha y los demás giran como las agujas del reloj, repartidos por\nigual. Todo 1 da un círculo; alternar 1.1 y 0.6, una estrella blanda.",
               "items": {
                 "format": "float",
                 "maximum": 2,
@@ -757,7 +757,92 @@
         },
         {
           "additionalProperties": false,
-          "description": "Trazo suave que pasa por varios puntos.",
+          "description": "Figura de color plano con lados rectos: un tejado, una torre, un rayo de luz, una franja.\nTodas sus medidas son fracciones de la altura de la pantalla, así que conserva su forma\nen cualquier monitor.",
+          "properties": {
+            "color": {
+              "$ref": "#/$defs/Rgba"
+            },
+            "enter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Enter"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "points": {
+              "description": "Vértices [x, y] en orden, contados desde el punto de referencia: hacia la derecha y\nhacia abajo, en fracciones de la altura. [0.1, 0] está a un 10 % de la altura a la\nderecha.",
+              "items": {
+                "items": {
+                  "format": "float",
+                  "maximum": 2,
+                  "minimum": -2,
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "maxItems": 64,
+              "minItems": 3,
+              "type": "array"
+            },
+            "round": {
+              "default": 0.0,
+              "description": "Radio de las esquinas, también en fracciones de la altura. 0 las deja en punta.",
+              "format": "float",
+              "maximum": 0.5,
+              "minimum": 0,
+              "type": "number"
+            },
+            "seconds": {
+              "default": 30,
+              "description": "Lo que tarda en ir y volver.",
+              "format": "uint32",
+              "maximum": 600,
+              "minimum": 5,
+              "type": "integer"
+            },
+            "swing": {
+              "default": 0.0,
+              "description": "Grados que se balancea alrededor de su punto de referencia.",
+              "format": "float",
+              "maximum": 180,
+              "minimum": -180,
+              "type": "number"
+            },
+            "type": {
+              "const": "polygon",
+              "type": "string"
+            },
+            "x": {
+              "description": "Su punto de referencia, en fracciones de la pantalla. Varias figuras con el mismo\n`x` e `y` forman un solo dibujo que no se descuadra.",
+              "format": "float",
+              "maximum": 2,
+              "minimum": -1,
+              "type": "number"
+            },
+            "y": {
+              "format": "float",
+              "maximum": 2,
+              "minimum": -1,
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "color",
+            "x",
+            "y",
+            "points"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Trazo suave que pasa por varios puntos. Sus extremos son siempre redondos: para una\nfranja de extremos rectos, usa «polygon».",
           "properties": {
             "color": {
               "$ref": "#/$defs/Rgba"
@@ -794,7 +879,7 @@
               "type": "string"
             },
             "width": {
-              "description": "Grosor, en píxeles lógicos.",
+              "description": "Grosor, en píxeles lógicos: no crece con la pantalla, al contrario que los puntos.",
               "format": "float",
               "maximum": 80,
               "minimum": 0.5,

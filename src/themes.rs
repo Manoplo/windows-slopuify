@@ -22,18 +22,7 @@ pub struct Loaded {
 impl Loaded {
     /// `what`: la ruta de un tema, la de su carpeta o el nombre de uno incluido.
     pub fn find(what: &str) -> Result<Self, String> {
-        let path = Path::new(what);
-        let file = if path.is_dir() {
-            path.join("theme.json")
-        } else if path.is_file() {
-            path.into()
-        } else {
-            all()
-                .into_iter()
-                .find(|f| folder(f).eq_ignore_ascii_case(what))
-                .ok_or_else(|| format!("no hay ningún tema «{what}»"))?
-        };
-        Self::open(&file)
+        Self::open(&locate(what)?)
     }
 
     pub fn open(file: &Path) -> Result<Self, String> {
@@ -44,6 +33,30 @@ impl Loaded {
         settings::load(&file).apply(&mut theme);
         Ok(Self { file, theme })
     }
+}
+
+/// Where a theme's file is, even if the theme has errors. `what` as in [`Loaded::find`].
+pub fn locate(what: &str) -> Result<PathBuf, String> {
+    let path = Path::new(what);
+    if path.is_dir() {
+        Ok(path.join("theme.json"))
+    } else if path.is_file() {
+        Ok(path.into())
+    } else {
+        all()
+            .into_iter()
+            .find(|f| folder(f).eq_ignore_ascii_case(what))
+            .ok_or_else(|| format!("no hay ningún tema «{what}»"))
+    }
+}
+
+/// A screen size written as `2560x1440`.
+pub fn screen(size: &str) -> Result<(u32, u32), String> {
+    size.to_lowercase()
+        .split_once('x')
+        .and_then(|(w, h)| Some((w.trim().parse().ok()?, h.trim().parse().ok()?)))
+        .filter(|(w, h)| (800..=7680).contains(w) && (600..=4320).contains(h))
+        .ok_or_else(|| format!("tamaño no válido «{size}»: usa, por ejemplo, 2560x1440"))
 }
 
 pub fn folder(file: &Path) -> String {
@@ -149,6 +162,23 @@ pub fn create(name: &str) -> Result<PathBuf, String> {
     Ok(folder.join("theme.json"))
 }
 
+/// The folder of a theme the user created, which is the only kind that can be deleted: the
+/// bundled ones would come back, and any other folder is not ours.
+pub fn own_folder(file: &Path) -> Option<PathBuf> {
+    let same = |a: &Path, b: &Path| {
+        a.to_string_lossy()
+            .eq_ignore_ascii_case(&b.to_string_lossy())
+    };
+    let file = std::path::absolute(file).ok()?;
+    let (folder, themes) = (file.parent()?, data_file("themes").ok()?);
+    let name = folder.file_name()?.to_string_lossy().to_lowercase();
+    let bundled = INCLUDED
+        .iter()
+        .any(|(f, _)| f.split_once('/').is_some_and(|(theme, _)| theme == name));
+    (file.file_name()? == "theme.json" && same(folder.parent()?, &themes) && !bundled)
+        .then(|| folder.into())
+}
+
 /// El nombre como carpeta: minúsculas sin tildes, y guiones para lo demás.
 fn slug(name: &str) -> String {
     let plain = |c: char| match c {
@@ -187,6 +217,7 @@ pub fn describe(theme: &Theme) -> String {
                 count(|l| matches!(l, Layer::Cutout(_))),
                 "formas recortadas",
             ),
+            (count(|l| matches!(l, Layer::Polygon(_))), "figuras"),
             (count(|l| matches!(l, Layer::Stroke(_))), "trazos"),
         ];
         let layers: Vec<_> = layers
@@ -274,6 +305,32 @@ mod tests {
         assert_eq!(slug("  Faro en la Niebla!! "), "faro-en-la-niebla");
         assert_eq!(slug("Señal Ñandú 80's"), "senal-nandu-80-s");
         assert_eq!(slug("../.."), "");
+    }
+
+    #[test]
+    fn screens_need_two_sensible_numbers() {
+        assert_eq!(screen("2560x1440"), Ok((2560, 1440)));
+        for bad in ["", "2560", "axb", "10x10", "99999x1080"] {
+            assert!(screen(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_themes_the_user_made_can_be_deleted() {
+        let themes = data_file("themes").unwrap();
+        assert!(own_folder(&themes.join("faro/theme.json")).is_some());
+        for safe in [
+            themes.join("macslop/theme.json"),
+            themes.join("MacSlop/theme.json"),
+            themes.join("theme.json"),
+            themes.join("faro/otra/theme.json"),
+            themes.join("faro/foto.png"),
+            themes.join("../theme.json"),
+            PathBuf::from("themes/macslop/theme.json"),
+            PathBuf::from("C:/theme.json"),
+        ] {
+            assert!(own_folder(&safe).is_none(), "{}", safe.display());
+        }
     }
 
     #[test]
