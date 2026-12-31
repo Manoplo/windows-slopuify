@@ -1,2 +1,9 @@
 /target
 /slopuify-roadmap.md
+
+# Notas en Markdown, solo para el dueño del repo: no se suben
+*.md
+# Lo que el propio repositorio necesita: el build lee la guía y los agentes leen AGENTS.md
+!AGENTS.md
+!CLAUDE.md
+!assets/slopuify-theme.md
