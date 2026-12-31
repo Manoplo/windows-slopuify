@@ -28,7 +28,11 @@ use windows::{
     core::{PCWSTR, w},
 };
 
-use crate::{desktop, snapshot, system::data_file, taskbar};
+use crate::{
+    desktop, settings, snapshot,
+    system::{self, data_file},
+    taskbar, themes,
+};
 
 const FLAG: &str = "--guardian";
 /// Ventana invisible de la app que recibe los avisos.
@@ -41,6 +45,8 @@ pub const PANEL_CLASS: PCWSTR = w!("SlopuifyPanel");
 pub const OPEN_THEME: usize = 0x510B;
 /// Qué tema está puesto. Solo vale mientras la escena está abierta.
 const CURRENT: &str = "current-theme.txt";
+/// The text of the last error shown, whole.
+pub const LAST_ERROR: &str = "last-error.txt";
 /// La lista de apps del dock ha cambiado.
 pub const WM_RELOAD: u32 = WM_APP + 4;
 /// Los ajustes del tema puesto han cambiado.
@@ -311,6 +317,40 @@ pub fn restore_windows() -> Result<String, String> {
         }
     }
     Ok("restaurado: Windows está como antes del tema".into())
+}
+
+/// Deletes a theme the user created and everything it left behind: its folder, what the person
+/// changed in it, the note of the current theme, the last error if it was about it, and its
+/// images in Windows' recent backgrounds. If it is on, Windows is restored first.
+pub fn remove_theme(file: &Path) -> Result<(), String> {
+    let file = &std::path::absolute(file).map_err(|e| e.to_string())?;
+    let folder = themes::own_folder(file).ok_or_else(|| {
+        let name = themes::folder(file);
+        format!("«{name}» viene con Slopuify o no está en su carpeta de temas: no se borra")
+    })?;
+    let mentions = |note: &Path| {
+        fs::read_to_string(note).is_ok_and(|text| {
+            let folder = folder.to_string_lossy().to_lowercase();
+            text.to_lowercase().contains(&format!("{folder}\\"))
+        })
+    };
+    let current = data_file(CURRENT)?;
+    // The note outlives a scene that died suddenly, and Windows would still be themed.
+    if mentions(&current) && is_themed() {
+        restore_windows()?;
+    }
+    // A failure here leaves the theme whole: it can be tried again.
+    fs::remove_dir_all(&folder)
+        .map_err(|e| format!("no se pudo borrar {}: {e}", folder.display()))?;
+    settings::save(file, &settings::Settings::default())?;
+    for note in [current, data_file(LAST_ERROR)?] {
+        if mentions(&note) {
+            fs::remove_file(&note)
+                .map_err(|e| format!("no se pudo borrar {}: {e}", note.display()))?;
+        }
+    }
+    system::forget_wallpapers(&folder)
+        .map_err(|e| format!("borrado, pero sigue entre los fondos recientes de Windows: {e}"))
 }
 
 /// Abre el panel o, si ya lo está, lo trae al frente.

@@ -243,6 +243,14 @@ fn background(pen: &Pen, screen: RECT, spec: &Background) -> Result<()> {
                 let shape = blob(c.x * w, c.y * h, c.radius * h, &c.outline);
                 pen.curve(&shape, true, 0.0, c.color.into())?;
             }
+            Layer::Polygon(p) => {
+                let points: Vec<_> = figure(p, h)
+                    .iter()
+                    .map(|at| v2(at.x + p.x * w, at.y + p.y * h))
+                    .collect();
+                let shape = pen.polygon(&points, &vec![p.round * h; points.len()])?;
+                pen.fill(&shape, &pen.ink(p.color.into())?);
+            }
             Layer::Stroke(s) => {
                 let points: Vec<_> = s.points.iter().map(|[x, y]| v2(x * w, y * h)).collect();
                 pen.curve(&points, false, s.width, s.color.into())?;
@@ -378,9 +386,9 @@ fn apps(pen: &Pen, screen: RECT, theme: &Theme, spec: &Dock, props: &Props) -> R
     Ok(())
 }
 
-/// Guarda en un PNG cómo queda un tema a 1920×1080, para `slop preview`. Con apps que hay en
-/// cualquier Windows: quien pide la imagen no tiene por qué saber cuáles usa la persona.
-pub fn save(file: &Path, image: &Path) -> std::result::Result<(), String> {
+/// Saves how a theme looks on a screen of that size as a PNG, for `slop preview`. It uses apps
+/// found in every Windows: whoever asks for the image need not know which ones the person has.
+pub fn save(file: &Path, image: &Path, (w, h): (u32, u32)) -> std::result::Result<(), String> {
     let spec = Theme::load(file).map_err(|e| e.to_string())?;
     let why = |e: windows::core::Error| format!("no se pudo dibujar: {}", e.message());
     let _queue = start_thread().map_err(why)?;
@@ -414,7 +422,7 @@ pub fn save(file: &Path, image: &Path) -> std::result::Result<(), String> {
         bin: App::own(Own::Bin),
         facts,
     };
-    let size = v2(1920.0, 1080.0);
+    let size = v2(w as f32, h as f32);
     let frame = Frame {
         size,
         top: 0.0,

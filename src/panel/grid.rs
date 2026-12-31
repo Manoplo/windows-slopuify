@@ -44,6 +44,22 @@ impl Pane {
         (0.0..self.size.x).contains(&x) && (self.ceiling(x)..self.floor(x)).contains(&y)
     }
 
+    /// The corner and side of the button that deletes the theme, up on the right.
+    pub fn bin(&self, scale: f32) -> (Vector2, f32) {
+        let (side, gap) = ((36.0 * scale).round(), (14.0 * scale).round());
+        let at = v2(self.size.x - gap - side, self.clear_top() + gap);
+        (at, side)
+    }
+
+    /// Where the two answers go when it asks whether to delete the theme.
+    pub fn answers(&self, scale: f32) -> [(Vector2, Vector2); 2] {
+        let px = |v: f32| (v * scale).round();
+        let (size, gap) = (v2(px(124.0), px(38.0)), px(10.0));
+        let left = (self.size.x / 2.0 - size.x - gap / 2.0).round();
+        let y = (self.clear_top() + self.clear_bottom()) / 2.0 + px(30.0);
+        [left, left + size.x + gap].map(|x| (v2(x, y.round()), size))
+    }
+
     /// El borde de arriba más bajo: a partir de ahí no hay corte.
     pub fn clear_top(&self) -> f32 {
         self.corners[0].y.max(self.corners[1].y)

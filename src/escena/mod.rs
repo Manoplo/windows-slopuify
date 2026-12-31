@@ -67,7 +67,7 @@ pub fn complain(why: &str) {
         eprintln!("{why}");
         return;
     }
-    let file = data_file("last-error.txt")
+    let file = data_file(session::LAST_ERROR)
         .ok()
         .filter(|f| std::fs::write(f, why).is_ok());
     let how = MB_ICONERROR | MB_SETFOREGROUND;
