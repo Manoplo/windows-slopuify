@@ -29,7 +29,7 @@ use windows::{
 };
 
 use crate::{
-    desktop, settings, snapshot,
+    desktop, settings, snapshot, startup,
     system::{self, data_file},
     taskbar, themes,
 };
@@ -123,10 +123,17 @@ fn kill(pid: u32) -> bool {
 
 /// Las pruebas fuera de pantalla no se mezclan con la escena de verdad.
 pub fn title() -> PCWSTR {
-    match std::env::var_os("ESCENA_PRUEBA") {
-        Some(_) => TEST_TITLE,
-        None => TITLE,
-    }
+    if is_test() { TEST_TITLE } else { TITLE }
+}
+
+/// Test runs stay off the screen and change nothing in Windows.
+pub fn is_test() -> bool {
+    std::env::var_os("ESCENA_PRUEBA").is_some()
+}
+
+/// Whether a scene is open.
+pub fn is_open() -> bool {
+    app().is_some()
 }
 
 fn app() -> Option<HWND> {
@@ -293,6 +300,11 @@ pub fn set_current_theme(file: Option<&Path>) {
 /// El tema puesto ahora mismo, si hay una escena abierta.
 pub fn current_theme() -> Option<PathBuf> {
     app()?;
+    last_theme()
+}
+
+/// The last theme that was on, even if its scene is gone.
+pub fn last_theme() -> Option<PathBuf> {
     let path = fs::read_to_string(data_file(CURRENT).ok()?).ok()?;
     Some(path.into())
 }
@@ -304,6 +316,7 @@ pub fn is_themed() -> bool {
 
 /// Cierra la escena y deja Windows como estaba.
 pub fn restore_windows() -> Result<String, String> {
+    startup::disable();
     let closed = close_app();
     let pending = taskbar::is_pending();
     // Siempre: aunque no conste nada, que la barra quede a la vista.

@@ -7,6 +7,7 @@ pub mod session;
 pub mod settings;
 pub mod skill;
 pub mod snapshot;
+pub mod startup;
 pub mod system;
 pub mod taskbar;
 pub mod theme;

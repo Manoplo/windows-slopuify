@@ -14,8 +14,8 @@ use windows::{
     Win32::{
         Foundation::{ERROR_FILE_NOT_FOUND, LPARAM, WIN32_ERROR, WPARAM},
         System::Registry::{
-            HKEY_CURRENT_USER, REG_BINARY, REG_DWORD, REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_ANY,
-            RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+            HKEY_CURRENT_USER, REG_BINARY, REG_DWORD, REG_SZ, REG_VALUE_TYPE, RRF_NOEXPAND,
+            RRF_RT_ANY, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
         },
         UI::WindowsAndMessaging::{
             HWND_BROADCAST, SMTO_ABORTIFHUNG, SPI_GETDESKWALLPAPER, SPI_SETDESKWALLPAPER,
@@ -89,6 +89,17 @@ impl RegValue {
         Self {
             kind: REG_DWORD.0,
             data: value.to_le_bytes().to_vec(),
+        }
+    }
+
+    pub fn string(value: &str) -> Self {
+        Self {
+            kind: REG_SZ.0,
+            data: value
+                .encode_utf16()
+                .chain([0])
+                .flat_map(u16::to_le_bytes)
+                .collect(),
         }
     }
 
@@ -301,5 +312,6 @@ mod tests {
             data: data.collect(),
         };
         assert_eq!(value.text(), "ñu");
+        assert_eq!(RegValue::string("año").text(), "año");
     }
 }

@@ -26,7 +26,7 @@ use std::{
 use facts::Facts;
 use scene::Scene;
 use slopuify::{
-    desktop, session, snapshot,
+    desktop, session, snapshot, startup,
     system::data_file,
     taskbar,
     themes::{self, Loaded},
@@ -185,6 +185,7 @@ fn stage(
     }
     let mut scene = Scene::new(&mut ui, screen, &current.theme)?;
     session::set_current_theme(Some(&current.file));
+    startup::enable();
     let mut facts = Facts::default();
     // El uso de CPU se mide entre dos lecturas; así la primera cifra ya es real.
     facts.update();
@@ -650,7 +651,10 @@ fn menu(owner: HWND, current: &Loaded, target: Option<&shelf::Target>) -> Choice
         popup(owner, menu)
     };
     match (picked, target) {
-        (QUIT, _) => push(Event::Quit),
+        (QUIT, _) => {
+            startup::disable();
+            push(Event::Quit);
+        }
         (CATALOG, _) => apps::open_catalog(),
         (PANEL, _) => {
             let _ = session::open_panel();

@@ -8,7 +8,7 @@
 mod escena;
 mod panel;
 
-use slopuify::{skill, themes::screen};
+use slopuify::{session, skill, startup, themes::screen};
 use windows::{
     Win32::UI::WindowsAndMessaging::{
         IDYES, MB_ICONQUESTION, MB_SETFOREGROUND, MB_YESNO, MessageBoxW,
@@ -39,13 +39,17 @@ fn offer_skill() {
 }
 
 fn main() {
-    if slopuify::session::ran_as_guardian() {
+    if session::ran_as_guardian() {
         return;
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         [] => {
+            // A theme put on by an earlier version, or by one in another folder.
+            if session::current_theme().is_some() {
+                startup::enable();
+            }
             offer_skill();
             panel::main();
         }
@@ -56,6 +60,11 @@ fn main() {
             if let Err(why) = saved {
                 eprintln!("{why}");
                 std::process::exit(1);
+            }
+        }
+        [startup::FLAG] => {
+            if let Some(theme) = startup::theme() {
+                escena::main(&theme.to_string_lossy());
             }
         }
         [theme, ..] => escena::main(theme),
