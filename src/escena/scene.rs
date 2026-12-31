@@ -5,11 +5,22 @@ use slopuify::{
     system::with_transparency,
     theme::{Dock as DockSpec, Length, Piece, Side, Theme},
 };
-use windows::{Win32::Foundation::RECT, core::Result};
+use windows::{
+    Win32::Foundation::{HWND, RECT},
+    core::Result,
+};
 
 use super::{
-    Cover, background::Background, bar::Bar, card::Card, dock::Dock, facts::Facts, search::Spot,
-    shelf::Rack, ui::*,
+    Cover,
+    background::Background,
+    bar::Bar,
+    card::{Card, Request},
+    dock::Dock,
+    facts::Facts,
+    search::Spot,
+    shelf::Rack,
+    sound::Levels,
+    ui::*,
 };
 
 pub struct Scene {
@@ -17,6 +28,8 @@ pub struct Scene {
     bars: Vec<Bar>,
     cards: Vec<Card>,
     background: Option<Background>,
+    /// Whether a window hides the desktop, and with it whatever moves there.
+    covered: bool,
 }
 
 /// Un dock lateral de borde a borde se queda la esquina: las barras empiezan tras él.
@@ -106,6 +119,7 @@ impl Scene {
             bars,
             cards,
             background,
+            covered: false,
         })
     }
 
@@ -166,9 +180,51 @@ impl Scene {
             b.watch();
         }
         for card in &mut self.cards {
-            card.update(ui, facts)?;
+            card.update(ui, facts, false)?;
         }
         self.front(ui, facts)
+    }
+
+    /// The song has changed, or whether it plays.
+    pub fn music(&mut self, ui: &Ui, facts: &Facts) -> Result<()> {
+        for card in self.cards.iter_mut().filter(|c| c.musical) {
+            card.update(ui, facts, true)?;
+        }
+        self.front(ui, facts)
+    }
+
+    /// The mouse over the buttons of a card; `None` when it leaves.
+    pub fn point(
+        &mut self,
+        ui: &Ui,
+        facts: &Facts,
+        window: HWND,
+        at: Option<(f32, f32)>,
+    ) -> Result<()> {
+        match self.cards.iter_mut().find(|c| c.hwnd == window) {
+            Some(card) => card.point(ui, facts, at),
+            None => Ok(()),
+        }
+    }
+
+    /// What a click on a card asks for.
+    pub fn press(&self, window: HWND, x: f32, y: f32) -> Option<Request> {
+        let card = self.cards.iter().find(|c| c.hwnd == window)?;
+        card.press(x, y)
+    }
+
+    /// Whether there is a sound wave that can be seen now.
+    pub fn shows_wave(&self) -> bool {
+        !self.covered && self.cards.iter().any(Card::shows_wave)
+    }
+
+    /// Moves the waves towards those levels. Returns whether they have yet to come to rest.
+    pub fn wave(&mut self, ui: &Ui, levels: &Levels, dt: f32) -> Result<bool> {
+        let mut moving = false;
+        for card in &mut self.cards {
+            moving |= card.wave(ui, levels, dt)?;
+        }
+        Ok(moving)
     }
 
     /// Ha cambiado la app activa.
@@ -185,6 +241,7 @@ impl Scene {
         if let Some(b) = &mut self.background {
             b.pause(*cover != Cover::None);
         }
+        self.covered = *cover != Cover::None;
         let visible = *cover != Cover::Fullscreen;
         self.dock.show(visible);
         self.bars.iter().for_each(|b| b.show(visible));

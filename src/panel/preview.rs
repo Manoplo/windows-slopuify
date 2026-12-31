@@ -26,6 +26,7 @@ use crate::escena::{
     dock::{self, Axis},
     facts::Facts,
     scene::beside,
+    sound,
     ui::*,
 };
 
@@ -103,7 +104,11 @@ pub fn theme(
                     pen.surface(v2(x, y), size, s, theme.material(s), None)?;
                 }
                 pen.zoomed(v2(x, y), 1.0, &theme.font, |pen| {
-                    card::paint(pen, theme, c, &props.facts)
+                    let still = card::Look {
+                        wave: Some(&sound::sample()),
+                        hover: None,
+                    };
+                    card::paint(pen, theme, c, &props.facts, still)
                 })?;
             }
         }

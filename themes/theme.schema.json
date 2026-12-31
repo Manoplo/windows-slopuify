@@ -1,5 +1,21 @@
 {
   "$defs": {
+    "Action": {
+      "oneOf": [
+        {
+          "enum": [
+            "next",
+            "previous"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "playPause",
+          "description": "Pone o pausa la música; el símbolo cambia solo.",
+          "type": "string"
+        }
+      ]
+    },
     "Align": {
       "enum": [
         "left",
@@ -178,11 +194,22 @@
               "$ref": "#/$defs/Align",
               "description": "Qué parte del texto queda en `x`."
             },
+            "maxWidth": {
+              "default": null,
+              "description": "Ancho máximo: lo que no cabe acaba en «…». Imprescindible con {title}, {artist},\n{album} y {app}, que pueden ser muy largos.",
+              "format": "float",
+              "maximum": 2000,
+              "minimum": 20,
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "style": {
               "$ref": "#/$defs/TextStyle"
             },
             "text": {
-              "description": "Una línea de texto. Entre llaves, datos vivos: {time} 09:05, {hour}, {minute},\n{date} «lunes, 28 de diciembre», {greeting} «Buenos días», {cpu} y {ram} de 0 a\n100, {mood} «El equipo está tranquilo», {app} título de la ventana activa.",
+              "description": "Una línea de texto. Entre llaves, datos vivos: {time} 09:05, {hour}, {minute},\n{date} «lunes, 28 de diciembre», {greeting} «Buenos días», {cpu} y {ram} de 0 a\n100, {mood} «El equipo está tranquilo», {app} título de la ventana activa. De la\nmúsica: {title}, {artist}, {album}, {elapsed} 1:07 y {length} 3:42.",
               "maxLength": 200,
               "minLength": 1,
               "type": "string"
@@ -389,6 +416,206 @@
             "surface"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "La portada de lo que suena, cuadrada.",
+          "properties": {
+            "empty": {
+              "$ref": "#/$defs/Rgba",
+              "description": "Color del hueco si no hay portada; encima lleva una nota musical."
+            },
+            "print": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Print"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Impresa en una tinta, como un grabado. Sin esto, a todo color."
+            },
+            "radius": {
+              "default": 0.0,
+              "description": "Radio de las esquinas. La mitad de `size` es un círculo.",
+              "format": "float",
+              "maximum": 400,
+              "minimum": 0,
+              "type": "number"
+            },
+            "size": {
+              "format": "float",
+              "maximum": 800,
+              "minimum": 16,
+              "type": "number"
+            },
+            "type": {
+              "const": "cover",
+              "type": "string"
+            },
+            "x": {
+              "description": "Esquina superior izquierda.",
+              "format": "float",
+              "maximum": 2000,
+              "minimum": 0,
+              "type": "number"
+            },
+            "y": {
+              "format": "float",
+              "maximum": 1400,
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "x",
+            "y",
+            "size",
+            "empty"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Una onda que se mueve con el sonido real del equipo. En silencio queda en reposo. Va\nsiempre por encima del resto de la tarjeta.",
+          "properties": {
+            "bars": {
+              "description": "Cuántas barras, o cuántas crestas tiene la línea. Tienen que caber: el ancho\nrepartido entre ellas no puede ser menor que `thickness`.",
+              "format": "uint32",
+              "maximum": 64,
+              "minimum": 3,
+              "type": "integer"
+            },
+            "color": {
+              "$ref": "#/$defs/Rgba"
+            },
+            "height": {
+              "description": "Lo que mide con el sonido más fuerte.",
+              "format": "float",
+              "maximum": 800,
+              "minimum": 6,
+              "type": "number"
+            },
+            "round": {
+              "default": false,
+              "description": "Extremos redondos. En reposo, cada barra es un punto.",
+              "type": "boolean"
+            },
+            "shape": {
+              "$ref": "#/$defs/WaveShape"
+            },
+            "thickness": {
+              "description": "Grosor de cada barra o de la línea.",
+              "format": "float",
+              "maximum": 40,
+              "minimum": 1,
+              "type": "number"
+            },
+            "type": {
+              "const": "wave",
+              "type": "string"
+            },
+            "width": {
+              "format": "float",
+              "maximum": 2000,
+              "minimum": 10,
+              "type": "number"
+            },
+            "x": {
+              "description": "Borde izquierdo.",
+              "format": "float",
+              "maximum": 2000,
+              "minimum": 0,
+              "type": "number"
+            },
+            "y": {
+              "description": "Centro vertical.",
+              "format": "float",
+              "maximum": 1400,
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "x",
+            "y",
+            "width",
+            "height",
+            "bars",
+            "thickness",
+            "color"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Un símbolo que se puede pulsar. Para darle una placa, pon un «panel» debajo.",
+          "properties": {
+            "action": {
+              "$ref": "#/$defs/Action"
+            },
+            "area": {
+              "default": null,
+              "description": "Lado de la zona que se puede pulsar, centrada en el símbolo. Por defecto, `size`\nmás 16. Las zonas de dos botones no deben pisarse.",
+              "format": "float",
+              "maximum": 400,
+              "minimum": 16,
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "color": {
+              "$ref": "#/$defs/Rgba"
+            },
+            "hover": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rgba"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Color con el ratón encima. Por defecto, el mismo; siempre crece un poco."
+            },
+            "size": {
+              "description": "Alto del símbolo.",
+              "format": "float",
+              "maximum": 200,
+              "minimum": 8,
+              "type": "number"
+            },
+            "type": {
+              "const": "button",
+              "type": "string"
+            },
+            "x": {
+              "description": "Centro.",
+              "format": "float",
+              "maximum": 2000,
+              "minimum": 0,
+              "type": "number"
+            },
+            "y": {
+              "format": "float",
+              "maximum": 1400,
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "action",
+            "x",
+            "y",
+            "size",
+            "color"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -439,6 +666,11 @@
         {
           "const": "day",
           "description": "La parte del día que ha pasado.",
+          "type": "string"
+        },
+        {
+          "const": "song",
+          "description": "La parte de la canción que ha sonado. En una «line», pulsarla salta a ese punto.",
           "type": "string"
         }
       ]
@@ -1323,6 +1555,10 @@
               "const": "card",
               "type": "string"
             },
+            "when": {
+              "$ref": "#/$defs/When",
+              "description": "Cuándo se ve. Con «music», solo mientras haya música puesta, aunque esté en pausa."
+            },
             "width": {
               "format": "float",
               "maximum": 2000,
@@ -1662,6 +1898,32 @@
         "border"
       ],
       "type": "object"
+    },
+    "WaveShape": {
+      "oneOf": [
+        {
+          "const": "bars",
+          "description": "Barras que crecen desde el centro, arriba y abajo.",
+          "type": "string"
+        },
+        {
+          "const": "columns",
+          "description": "Barras que crecen desde abajo.",
+          "type": "string"
+        },
+        {
+          "const": "line",
+          "description": "Una línea continua que vibra.",
+          "type": "string"
+        }
+      ]
+    },
+    "When": {
+      "enum": [
+        "always",
+        "music"
+      ],
+      "type": "string"
     },
     "WindowsColors": {
       "additionalProperties": false,

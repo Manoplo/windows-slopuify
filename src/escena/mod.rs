@@ -9,11 +9,13 @@ pub mod card;
 pub mod dock;
 mod drop;
 pub mod facts;
+pub mod media;
 mod painter;
 mod power;
 pub mod scene;
 mod search;
 mod shelf;
+pub mod sound;
 pub mod ui;
 
 use std::{
@@ -23,7 +25,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+use card::Request;
 use facts::Facts;
+use media::Media;
 use scene::Scene;
 use slopuify::{
     desktop, session, snapshot, startup,
@@ -32,6 +36,7 @@ use slopuify::{
     themes::{self, Loaded},
     titlebars,
 };
+use sound::Sound;
 use ui::*;
 use windows::{
     UI::Composition::Compositor,
@@ -53,6 +58,8 @@ use windows::{
 
 /// Milisegundos entre miradas a lo que hay detrás del dock.
 const BEHIND_EVERY: u32 = 120;
+/// Milliseconds between frames of the sound waves.
+const WAVE_EVERY: u32 = 16;
 
 /// `what`: un `theme.json`, su carpeta o el nombre de un tema incluido.
 pub fn main(what: &str) {
@@ -215,6 +222,10 @@ fn stage(
     let mut peeking: Option<Instant> = None;
     let mut search = search::Search::default();
     let mut last = Instant::now();
+    // They start with the first theme that needs them.
+    let mut media: Option<Media> = None;
+    let mut sound: Option<Sound> = None;
+    let mut waved: Option<Instant> = None;
     'main: loop {
         pump();
         while let Some(event) = next_event() {
@@ -248,6 +259,44 @@ fn stage(
                 }
                 Event::Tap(x, y) => {
                     scene.tap(x, y);
+                }
+                Event::CardMove(card, x, y) => scene.point(&ui, &facts, card, Some((x, y)))?,
+                Event::CardLeave(card) => scene.point(&ui, &facts, card, None)?,
+                Event::CardTap(card, x, y) => {
+                    if let (Some(asked), Some(media)) = (scene.press(card, x, y), &media) {
+                        match asked {
+                            Request::Do(action) => media.act(action),
+                            Request::Seek(part) => media.seek(part),
+                        }
+                    }
+                }
+                Event::Media => {
+                    if let Some(media) = &media {
+                        facts.set_song(media.song());
+                        scene.music(&ui, &facts)?;
+                        push(Event::Wave);
+                    }
+                }
+                Event::Wave => {
+                    let wanted = facts.song().is_some_and(|s| s.playing) && scene.shows_wave();
+                    if wanted {
+                        sound.get_or_insert_with(Sound::start);
+                    }
+                    let Some(sound) = &sound else { continue };
+                    sound.listen(wanted);
+                    let levels = if wanted { sound.levels() } else { sound::REST };
+                    let dt = waved.map_or(0.016, |t| t.elapsed().as_secs_f32().min(0.1));
+                    let moving = scene.wave(&ui, &levels, dt)?;
+                    let go = wanted || moving;
+                    // SAFETY: ventana de este hilo.
+                    unsafe {
+                        if go && waved.is_none() {
+                            SetTimer(Some(control), WAVE_TIMER, WAVE_EVERY, None);
+                        } else if !go {
+                            let _ = KillTimer(Some(control), WAVE_TIMER);
+                        }
+                    }
+                    waved = go.then(Instant::now);
                 }
                 Event::DragOver(x, y, bin) => {
                     scene.rack().incoming(true, bin);
@@ -288,6 +337,9 @@ fn stage(
                                 let _ = KillTimer(Some(control), BEHIND_TIMER);
                             }
                         }
+                        if media.is_none() && current.theme.plays_music() {
+                            media = Some(Media::start(control));
+                        }
                         facts.update();
                         scene.second(&ui, &facts)?;
                         wake = scene.watch_bin(&ui, false)?;
@@ -304,6 +356,9 @@ fn stage(
                         Some(_) => Cover::Fullscreen,
                         None => covering(screen),
                     });
+                    if waved.is_none() {
+                        push(Event::Wave);
+                    }
                 }
                 Event::Menu => {
                     // El menú se queda esperando; los avisos se atienden al cerrarlo.

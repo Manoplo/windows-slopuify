@@ -133,6 +133,33 @@
         { "type": "text", "text": "{mood}", "x": 185, "y": 229, "align": "center", "style": { "size": 15, "weight": 500, "color": "#5C616AFF" } }
       ],
       "enter": { "from": "bottom", "distance": 60, "delay": 450 }
+    },
+    {
+      "type": "card",
+      "when": "music",
+      "anchor": "center",
+      "x": -45,
+      "y": 290,
+      "width": 830,
+      "height": 120,
+      "surface": { "material": "raised", "radius": 48 },
+      "movable": true,
+      "content": [
+        { "type": "panel", "x": 24, "y": 18, "width": 84, "height": 84, "surface": { "material": "groove", "radius": 28 } },
+        { "type": "cover", "x": 30, "y": 24, "size": 72, "radius": 22, "empty": "#D6D6D6FF" },
+        { "type": "text", "text": "{title}", "x": 128, "y": 48, "maxWidth": 200, "style": { "size": 18, "weight": 600, "color": "#3C424BFF" } },
+        { "type": "text", "text": "{artist}", "x": 128, "y": 73, "maxWidth": 200, "style": { "size": 14, "weight": 500, "color": "#5C616AFF" } },
+        { "type": "wave", "shape": "columns", "x": 354, "y": 45, "width": 246, "height": 38, "bars": 31, "thickness": 4, "round": true, "color": "#2F62E8FF" },
+        { "type": "panel", "x": 348, "y": 74, "width": 258, "height": 18, "surface": { "material": "groove", "radius": 9 } },
+        { "type": "line", "value": "song", "x": 353, "y": 83, "width": 248, "thickness": 8, "round": true, "color": "#2F62E8FF", "track": "#00000000" },
+        { "type": "panel", "x": 634, "y": 38, "width": 44, "height": 44, "surface": { "material": "button", "radius": 22 } },
+        { "type": "button", "action": "previous", "x": 656, "y": 60, "size": 15, "color": "#5C616AFF", "hover": "#2F62E8FF", "area": 44 },
+        { "type": "panel", "x": 692, "y": 32, "width": 56, "height": 56, "surface": { "material": "button", "radius": 28 } },
+        { "type": "button", "action": "playPause", "x": 720, "y": 60, "size": 20, "color": "#2F62E8FF", "area": 56 },
+        { "type": "panel", "x": 762, "y": 38, "width": 44, "height": 44, "surface": { "material": "button", "radius": 22 } },
+        { "type": "button", "action": "next", "x": 784, "y": 60, "size": 15, "color": "#5C616AFF", "hover": "#2F62E8FF", "area": 44 }
+      ],
+      "enter": { "from": "bottom", "distance": 60, "delay": 550 }
     }
   ]
 }

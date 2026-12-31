@@ -563,6 +563,9 @@ pub struct Card {
     #[schemars(range(min = 1, max = 60))]
     #[serde(default = "every")]
     pub every: u32,
+    /// Cuándo se ve. Con «music», solo mientras haya música puesta, aunque esté en pausa.
+    #[serde(default)]
+    pub when: When,
     #[schemars(length(min = 1, max = 24))]
     pub content: Vec<Element>,
     #[serde(default)]
@@ -571,6 +574,14 @@ pub struct Card {
 
 fn every() -> u32 {
     1
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum When {
+    #[default]
+    Always,
+    Music,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -596,6 +607,113 @@ pub enum Element {
     Ring(Ring),
     Line(Line),
     Panel(PanelElement),
+    Cover(CoverArt),
+    Wave(Wave),
+    Button(Button),
+}
+
+/// La portada de lo que suena, cuadrada.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CoverArt {
+    /// Esquina superior izquierda.
+    #[schemars(range(min = 0, max = 2000))]
+    pub x: f32,
+    #[schemars(range(min = 0, max = 1400))]
+    pub y: f32,
+    #[schemars(range(min = 16, max = 800))]
+    pub size: f32,
+    /// Radio de las esquinas. La mitad de `size` es un círculo.
+    #[schemars(range(min = 0, max = 400))]
+    #[serde(default)]
+    pub radius: f32,
+    /// Color del hueco si no hay portada; encima lleva una nota musical.
+    pub empty: Rgba,
+    /// Impresa en una tinta, como un grabado. Sin esto, a todo color.
+    #[serde(default)]
+    pub print: Option<Print>,
+}
+
+/// Una onda que se mueve con el sonido real del equipo. En silencio queda en reposo. Va
+/// siempre por encima del resto de la tarjeta.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Wave {
+    /// Borde izquierdo.
+    #[schemars(range(min = 0, max = 2000))]
+    pub x: f32,
+    /// Centro vertical.
+    #[schemars(range(min = 0, max = 1400))]
+    pub y: f32,
+    #[schemars(range(min = 10, max = 2000))]
+    pub width: f32,
+    /// Lo que mide con el sonido más fuerte.
+    #[schemars(range(min = 6, max = 800))]
+    pub height: f32,
+    #[serde(default)]
+    pub shape: WaveShape,
+    /// Cuántas barras, o cuántas crestas tiene la línea. Tienen que caber: el ancho
+    /// repartido entre ellas no puede ser menor que `thickness`.
+    #[schemars(range(min = 3, max = 64))]
+    pub bars: u32,
+    /// Grosor de cada barra o de la línea.
+    #[schemars(range(min = 1, max = 40))]
+    pub thickness: f32,
+    pub color: Rgba,
+    /// Extremos redondos. En reposo, cada barra es un punto.
+    #[serde(default)]
+    pub round: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum WaveShape {
+    /// Barras que crecen desde el centro, arriba y abajo.
+    #[default]
+    Bars,
+    /// Barras que crecen desde abajo.
+    Columns,
+    /// Una línea continua que vibra.
+    Line,
+}
+
+/// Un símbolo que se puede pulsar. Para darle una placa, pon un «panel» debajo.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Button {
+    pub action: Action,
+    /// Centro.
+    #[schemars(range(min = 0, max = 2000))]
+    pub x: f32,
+    #[schemars(range(min = 0, max = 1400))]
+    pub y: f32,
+    /// Alto del símbolo.
+    #[schemars(range(min = 8, max = 200))]
+    pub size: f32,
+    pub color: Rgba,
+    /// Color con el ratón encima. Por defecto, el mismo; siempre crece un poco.
+    #[serde(default)]
+    pub hover: Option<Rgba>,
+    /// Lado de la zona que se puede pulsar, centrada en el símbolo. Por defecto, `size`
+    /// más 16. Las zonas de dos botones no deben pisarse.
+    #[schemars(range(min = 16, max = 400))]
+    #[serde(default)]
+    pub area: Option<f32>,
+}
+
+impl Button {
+    pub fn side(&self) -> f32 {
+        self.area.unwrap_or(self.size + 16.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum Action {
+    /// Pone o pausa la música; el símbolo cambia solo.
+    PlayPause,
+    Next,
+    Previous,
 }
 
 /// Una superficie dentro de la tarjeta: un marco, un botón, el hueco de un medidor. Con
@@ -621,7 +739,8 @@ pub struct PanelElement {
 pub struct TextElement {
     /// Una línea de texto. Entre llaves, datos vivos: {time} 09:05, {hour}, {minute},
     /// {date} «lunes, 28 de diciembre», {greeting} «Buenos días», {cpu} y {ram} de 0 a
-    /// 100, {mood} «El equipo está tranquilo», {app} título de la ventana activa.
+    /// 100, {mood} «El equipo está tranquilo», {app} título de la ventana activa. De la
+    /// música: {title}, {artist}, {album}, {elapsed} 1:07 y {length} 3:42.
     #[schemars(length(min = 1, max = 200))]
     pub text: String,
     #[schemars(range(min = 0, max = 2000))]
@@ -632,6 +751,11 @@ pub struct TextElement {
     /// Qué parte del texto queda en `x`.
     #[serde(default)]
     pub align: Align,
+    /// Ancho máximo: lo que no cabe acaba en «…». Imprescindible con {title}, {artist},
+    /// {album} y {app}, que pueden ser muy largos.
+    #[schemars(range(min = 20, max = 2000))]
+    #[serde(default, rename = "maxWidth")]
+    pub max_width: Option<f32>,
     pub style: TextStyle,
 }
 
@@ -652,6 +776,8 @@ pub enum Gauge {
     Ram,
     /// La parte del día que ha pasado.
     Day,
+    /// La parte de la canción que ha sonado. En una «line», pulsarla salta a ese punto.
+    Song,
 }
 
 /// Medidor circular.

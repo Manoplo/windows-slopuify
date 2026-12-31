@@ -36,7 +36,7 @@ Nada más: ni saludo, ni explicaciones, ni propuestas todavía. Pregúntala aunq
 | Dock | en qué borde, y si es una pieza flotante o va de lado a lado | `edge`, `length`, `margin` |
 | Iconos | a color, impresos en una tinta o sobre placas; y si al señalarlos crecen, se asoman o casi no se mueven | `icons`, `hover`, `click` |
 | Barra | sin barra, o una arriba o abajo con hora y datos | pieza `bar` |
-| En el escritorio | reloj, fecha, saludo, medidores de procesador y memoria, una frase, o nada | piezas `card` |
+| En el escritorio | reloj, fecha, saludo, música, medidores de procesador y memoria, una frase, o nada | piezas `card` |
 | Letra | moderna, con carácter de libro, de máquina de escribir… | `font` |
 
 No preguntes nada más: tamaños, márgenes, sombras y tiempos son cosa tuya. Tampoco por ocultar el dock, la papelera, el buscador o los iconos del escritorio: eso se cambia en los ajustes de la app.
@@ -93,6 +93,19 @@ Un triángulo de color:
 - Un dibujo de varias piezas lleva el mismo `x` e `y` en todas: así no se descuadra en ninguna pantalla.
 - No completes un dibujo del fondo con tarjetas. Las tarjetas van en píxeles y el fondo en fracciones, y en otra pantalla se separan.
 - Los iconos de las apps son los de Windows. Se les puede dar una tinta o una placa, no otra imagen.
+
+### El widget de música
+
+Una tarjeta puede enseñar lo que suena en el equipo (Spotify, el navegador…) y controlarlo. No hay un reproductor hecho: lo dibujas con estas piezas, al estilo del theme.
+
+- Ponle `"when": "music"` y solo aparece mientras haya música. Deja su sitio libre: que el escritorio quede bien con ella y sin ella.
+- `cover`: la portada. `print` la imprime en una tinta; `empty` es el color si no la hay. Puede ser de cualquier color, así que no escribas encima.
+- `{title}`, `{artist}`, `{album}`, `{elapsed}` y `{length}` en los textos. Pon siempre `maxWidth` en los tres primeros: hay títulos larguísimos.
+- `wave`: una onda que se mueve con el sonido real. `bars` crece desde el centro, `columns` desde abajo y `line` es un trazo que vibra. En silencio queda en reposo, y `slop preview` la dibuja a medio volumen.
+- `line` o `ring` con `"value": "song"`: lo que lleva sonado. En la `line` se puede pulsar para saltar.
+- `button` con `playPause`, `previous` o `next`. Para darle una placa, un `panel` debajo, con `area` del mismo tamaño.
+
+También cabe en la barra, por ejemplo `"♪ {title}"`: sin música, ese texto desaparece entero.
 
 ## 3. Entregar
 

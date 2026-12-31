@@ -105,6 +105,25 @@
         { "type": "text", "text": "{mood}: {cpu} % de CPU y {ram} % de memoria.", "x": 8, "y": 302, "style": { "size": 21, "color": "#141413FF" } }
       ],
       "enter": { "from": "bottom", "distance": 40, "delay": 300 }
+    },
+    {
+      "type": "card",
+      "when": "music",
+      "anchor": "bottom-left",
+      "x": 240,
+      "y": 60,
+      "width": 620,
+      "height": 116,
+      "content": [
+        { "type": "cover", "x": 0, "y": 4, "size": 108, "empty": "#E8D6B8FF", "print": { "ink": "#262420", "paper": "#F0EEE6" } },
+        { "type": "text", "text": "{title}", "x": 130, "y": 22, "maxWidth": 480, "style": { "size": 30, "color": "#141413FF" } },
+        { "type": "text", "text": "{artist}", "x": 131, "y": 55, "maxWidth": 480, "style": { "size": 19, "italic": true, "color": "#706E64FF" } },
+        { "type": "button", "action": "previous", "x": 142, "y": 94, "size": 16, "color": "#141413FF", "hover": "#D97757FF", "area": 34 },
+        { "type": "button", "action": "playPause", "x": 182, "y": 94, "size": 20, "color": "#D97757FF", "hover": "#141413FF", "area": 40 },
+        { "type": "button", "action": "next", "x": 222, "y": 94, "size": 16, "color": "#141413FF", "hover": "#D97757FF", "area": 34 },
+        { "type": "wave", "shape": "line", "x": 256, "y": 94, "width": 350, "height": 42, "bars": 26, "thickness": 2.5, "color": "#141413FF" }
+      ],
+      "enter": { "from": "bottom", "distance": 40, "delay": 450 }
     }
   ]
 }

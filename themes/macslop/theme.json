@@ -17,6 +17,9 @@
       "fill": { "top": "#FFFFFF40", "bottom": "#FFFFFF14" },
       "edge": { "width": 1, "top": "#FFFFFFBE", "bottom": "#FFFFFF28" },
       "shadow": { "blur": 14, "offsetY": 3, "color": "#0000005A" }
+    },
+    "pearl": {
+      "fill": { "top": "#FFFFFFFA", "bottom": "#E6DEFFF0" }
     }
   },
   "background": {
@@ -120,6 +123,31 @@
         { "type": "text", "text": "RAM", "x": 248.2, "y": 97, "align": "center", "style": { "size": 12, "weight": 600, "color": "#FFFFFFBE" } }
       ],
       "enter": { "from": "right", "distance": 120, "delay": 700 }
+    },
+    {
+      "type": "card",
+      "when": "music",
+      "anchor": "top-right",
+      "x": 50,
+      "y": 490,
+      "width": 340,
+      "height": 216,
+      "surface": { "material": "glass", "radius": 30, "shade": "#0C0E2832" },
+      "movable": true,
+      "content": [
+        { "type": "cover", "x": 20, "y": 20, "size": 84, "radius": 18, "empty": "#FFFFFF2E" },
+        { "type": "text", "text": "{title}", "x": 120, "y": 34, "maxWidth": 200, "style": { "size": 17, "weight": 700, "color": "#FFFFFFFA" } },
+        { "type": "text", "text": "{artist}", "x": 120, "y": 57, "maxWidth": 200, "style": { "size": 13.5, "weight": 500, "color": "#FFFFFFBE" } },
+        { "type": "wave", "x": 120, "y": 88, "width": 200, "height": 32, "bars": 29, "thickness": 3.5, "round": true, "color": "#FF9ED6FF" },
+        { "type": "line", "value": "song", "x": 20, "y": 125, "width": 300, "thickness": 5, "round": true, "color": "#FFFFFFFA", "track": "#FFFFFF33" },
+        { "type": "text", "text": "{elapsed}", "x": 20, "y": 144, "style": { "size": 11.5, "weight": 600, "color": "#FFFFFFBE" } },
+        { "type": "text", "text": "{length}", "x": 320, "y": 144, "align": "right", "style": { "size": 11.5, "weight": 600, "color": "#FFFFFFBE" } },
+        { "type": "button", "action": "previous", "x": 106, "y": 174, "size": 18, "color": "#FFFFFFFA", "area": 44 },
+        { "type": "panel", "x": 146, "y": 150, "width": 48, "height": 48, "surface": { "material": "pearl", "radius": 24 } },
+        { "type": "button", "action": "playPause", "x": 170, "y": 174, "size": 20, "color": "#2A1F5CFF", "area": 48 },
+        { "type": "button", "action": "next", "x": 234, "y": 174, "size": 18, "color": "#FFFFFFFA", "area": 44 }
+      ],
+      "enter": { "from": "right", "distance": 120, "delay": 850 }
     }
   ]
 }

@@ -1,9 +1,20 @@
 //! Datos vivos dentro de los textos de un tema: `{time}`, `{cpu}`…
 
 /// Los nombres que un tema puede poner entre llaves.
-pub const PLACEHOLDERS: [&str; 9] = [
-    "time", "hour", "minute", "date", "greeting", "mood", "cpu", "ram", "app",
+pub const PLACEHOLDERS: [&str; 14] = [
+    "time", "hour", "minute", "date", "greeting", "mood", "cpu", "ram", "app", "title", "artist",
+    "album", "elapsed", "length",
 ];
+
+/// The ones that only mean something while there is music.
+const MUSIC: [&str; 5] = ["title", "artist", "album", "elapsed", "length"];
+
+/// Whether a text shows something about the music.
+pub fn mentions_music(text: &str) -> bool {
+    MUSIC
+        .iter()
+        .any(|name| text.contains(&format!("{{{name}}}")))
+}
 
 /// Trozos de un texto: literal, o el nombre de un dato.
 enum Part<'a> {
@@ -66,5 +77,7 @@ mod tests {
         assert!(problem("Son las {time}.").is_none());
         assert!(problem("{hora}").unwrap().contains("{time}"));
         assert!(problem("{time").unwrap().contains("sin cerrar"));
+        assert!(MUSIC.iter().all(|name| PLACEHOLDERS.contains(name)));
+        assert!(mentions_music("♪ {title}") && !mentions_music("title {time}"));
     }
 }

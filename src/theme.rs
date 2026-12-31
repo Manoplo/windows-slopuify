@@ -356,6 +356,27 @@ impl Theme {
             .expect("un tema validado tiene dock")
     }
 
+    /// Whether any piece shows or controls the music.
+    pub fn plays_music(&self) -> bool {
+        self.pieces.iter().any(|piece| match piece {
+            Piece::Dock(_) => false,
+            Piece::Bar(b) => [&b.left, &b.center, &b.right]
+                .into_iter()
+                .flatten()
+                .any(|item| text::mentions_music(&item.text)),
+            Piece::Card(c) => {
+                c.when == When::Music
+                    || c.content.iter().any(|element| match element {
+                        Element::Text(t) => text::mentions_music(&t.text),
+                        Element::Ring(r) => r.value == Gauge::Song,
+                        Element::Line(l) => l.value == Gauge::Song,
+                        Element::Cover(_) | Element::Wave(_) | Element::Button(_) => true,
+                        Element::Panel(_) => false,
+                    })
+            }
+        })
+    }
+
     pub fn material(&self, surface: &Surface) -> &Material {
         &self.materials[&surface.material]
     }
@@ -412,6 +433,26 @@ impl Theme {
                             let at = format!("{at}.content[{n}]");
                             self.check_surface(&p.surface, p.width.min(p.height), &at, &mut errors);
                             self.check_flat(&p.surface, &at, &mut errors);
+                        }
+                        if let Element::Cover(art) = element
+                            && art.radius > art.size / 2.0
+                        {
+                            errors.push(format!(
+                                "{at}.content[{n}].radius: {} es más de la mitad de `size`; máximo {}",
+                                art.radius,
+                                art.size / 2.0
+                            ));
+                        }
+                        if let Element::Wave(w) = element
+                            && w.width / (w.bars as f32) < w.thickness
+                        {
+                            errors.push(format!(
+                                "{at}.content[{n}].bars: {} de grosor {} no caben en {}; máximo {}",
+                                w.bars,
+                                w.thickness,
+                                w.width,
+                                (w.width / w.thickness).floor()
+                            ));
                         }
                     }
                     None
@@ -654,7 +695,7 @@ mod tests {
             ("pieces[0].hover.grow", "entre 0 y 1"),
             ("pieces[0].edge", "\"left\""),
             ("pieces[1].height", "un número"),
-            ("pieces[4].type", "\"card\""),
+            ("pieces[5].type", "\"card\""),
             ("background.layers[0].path[0]", "2 elementos"),
         ] {
             assert!(
@@ -722,6 +763,28 @@ mod tests {
         with(&[hole.clone(), ("/pieces/0/icons/plate", plate(6.0))]).unwrap();
         let e = problems(&[hole, ("/pieces/0/icons/plate", plate(9.0))]);
         assert!(e[0].contains("máximo 6"), "{e:?}");
+    }
+
+    #[test]
+    fn music_elements_have_to_fit() {
+        let wave = |bars: u32| {
+            serde_json::json!({
+                "type": "wave", "x": 0, "y": 20, "width": 100, "height": 30,
+                "bars": bars, "thickness": 4, "color": "#FFFFFFFF"
+            })
+        };
+        assert!(
+            with(&[("/pieces/2/content/-", wave(25))])
+                .unwrap()
+                .plays_music()
+        );
+        let e = problems(&[("/pieces/2/content/-", wave(26))]);
+        assert!(e[0].contains("máximo 25"), "{e:?}");
+        let cover = serde_json::json!({
+            "type": "cover", "x": 0, "y": 0, "size": 80, "radius": 41, "empty": "#FFFFFFFF"
+        });
+        let e = problems(&[("/pieces/2/content/-", cover)]);
+        assert!(e[0].contains("máximo 40"), "{e:?}");
     }
 
     #[test]
