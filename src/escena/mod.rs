@@ -263,7 +263,9 @@ fn stage(
                 Event::CardMove(card, x, y) => scene.point(&ui, &facts, card, Some((x, y)))?,
                 Event::CardLeave(card) => scene.point(&ui, &facts, card, None)?,
                 Event::CardTap(card, x, y) => {
-                    if let (Some(asked), Some(media)) = (scene.press(card, x, y), &media) {
+                    if let Some(asked) = scene.press(&ui, &facts, card, x, y)?
+                        && let Some(media) = &media
+                    {
                         match asked {
                             Request::Do(action) => media.act(action),
                             Request::Seek(part) => media.seek(part),

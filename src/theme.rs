@@ -15,7 +15,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::colors::accent_palette;
+use crate::{colors::accent_palette, time::zone_exists};
 
 mod check;
 mod pieces;
@@ -364,16 +364,7 @@ impl Theme {
                 .into_iter()
                 .flatten()
                 .any(|item| text::mentions_music(&item.text)),
-            Piece::Card(c) => {
-                c.when == When::Music
-                    || c.content.iter().any(|element| match element {
-                        Element::Text(t) => text::mentions_music(&t.text),
-                        Element::Ring(r) => r.value == Gauge::Song,
-                        Element::Line(l) => l.value == Gauge::Song,
-                        Element::Cover(_) | Element::Wave(_) | Element::Button(_) => true,
-                        Element::Panel(_) => false,
-                    })
-            }
+            Piece::Card(c) => c.when == When::Music || c.content.iter().any(Element::is_musical),
         })
     }
 
@@ -414,6 +405,7 @@ impl Theme {
                             if let Some(why) = text::problem(&item.text) {
                                 errors.push(format!("{at}.{side}[{n}].text: {why}"));
                             }
+                            check_zone(&item.zone, &format!("{at}.{side}[{n}]"), &mut errors);
                         }
                     }
                     Some(b.edge.into())
@@ -423,7 +415,20 @@ impl Theme {
                         self.check_surface(s, c.width.min(c.height), &at, &mut errors);
                         self.check_raised(s, &at, &mut errors);
                     }
+                    let calendar = c.content.iter().any(|e| matches!(e, Element::Calendar(_)));
                     for (n, element) in c.content.iter().enumerate() {
+                        let here = format!("{at}.content[{n}]");
+                        match element {
+                            Element::Text(t) => check_zone(&t.zone, &here, &mut errors),
+                            Element::Hand(h) => check_zone(&h.zone, &here, &mut errors),
+                            Element::Button(b) if b.action.months().is_some() && !calendar => {
+                                errors.push(format!(
+                                    "{here}.action: cambia el mes, y esta tarjeta no tiene ningún \"calendar\""
+                                ));
+                            }
+                            Element::Calendar(c) => check_calendar(c, &here, &mut errors),
+                            _ => {}
+                        }
                         if let Element::Text(t) = element
                             && let Some(why) = text::problem(&t.text)
                         {
@@ -498,6 +503,29 @@ impl Theme {
             }
         }
         errors
+    }
+}
+
+fn check_zone(zone: &Option<String>, at: &str, errors: &mut Vec<String>) {
+    if let Some(zone) = zone
+        && !zone_exists(zone)
+    {
+        errors.push(format!(
+            "{at}.zone: {zone:?} no es una zona horaria; usa su nombre internacional, como \"Asia/Tokyo\" o \"America/New_York\""
+        ));
+    }
+}
+
+fn check_calendar(c: &Calendar, at: &str, errors: &mut Vec<String>) {
+    // The longest months take six weeks.
+    let rows = if c.weekdays.is_some() { 7.0 } else { 6.0 };
+    let room = (c.width / 7.0).min(c.height / rows).floor();
+    for (field, size) in [("today.size", c.today.size), ("style.size", c.style.size)] {
+        if size > room {
+            errors.push(format!(
+                "{at}.{field}: {size} pisa los días de alrededor en un mes de seis semanas; máximo {room}"
+            ));
+        }
     }
 }
 
@@ -682,6 +710,7 @@ mod tests {
 
     #[test]
     fn reports_every_problem_at_once() {
+        let added = format!("pieces[{}].type", Theme::builtin().unwrap().pieces.len());
         let e = problems(&[
             ("/sparkles", 9.into()),
             ("/pieces/0/hover/grow", 3.into()),
@@ -695,7 +724,7 @@ mod tests {
             ("pieces[0].hover.grow", "entre 0 y 1"),
             ("pieces[0].edge", "\"left\""),
             ("pieces[1].height", "un número"),
-            ("pieces[5].type", "\"card\""),
+            (&added, "\"card\""),
             ("background.layers[0].path[0]", "2 elementos"),
         ] {
             assert!(
@@ -785,6 +814,40 @@ mod tests {
         });
         let e = problems(&[("/pieces/2/content/-", cover)]);
         assert!(e[0].contains("máximo 40"), "{e:?}");
+    }
+
+    #[test]
+    fn clocks_and_calendars_are_checked() {
+        let hand = |zone: &str| {
+            serde_json::json!({
+                "type": "hand", "value": "hour", "x": 50, "y": 50, "length": 20,
+                "thickness": 3, "color": "#FFFFFFFF", "zone": zone
+            })
+        };
+        let theme = with(&[("/pieces/2/content/-", hand("Asia/Tokyo"))]).unwrap();
+        // Moving the month is not about the music.
+        assert!(
+            matches!(&theme.pieces[2], Piece::Card(c) if !c.content.iter().any(Element::is_musical))
+        );
+        let e = problems(&[("/pieces/2/content/-", hand("Asia/Tokio"))]);
+        assert!(e[0].contains("Asia/Tokyo") && e.len() == 1, "{e:?}");
+        let turn = serde_json::json!({
+            "type": "button", "action": "nextMonth", "x": 50, "y": 50, "size": 12,
+            "color": "#FFFFFFFF"
+        });
+        let month = |size: f32| {
+            serde_json::json!({
+                "type": "calendar", "x": 0, "y": 0, "width": 210, "height": 180,
+                "style": { "size": 12, "color": "#FFFFFFFF" },
+                "today": { "size": size, "color": "#FFFFFFFF" }
+            })
+        };
+        let e = problems(&[("/pieces/2/content/-", turn.clone())]);
+        assert!(e[0].contains("calendar"), "{e:?}");
+        let turn = ("/pieces/2/content/-", turn);
+        with(&[turn.clone(), ("/pieces/2/content/-", month(30.0))]).unwrap();
+        let e = problems(&[turn, ("/pieces/2/content/-", month(31.0))]);
+        assert!(e[0].contains("máximo 30"), "{e:?}");
     }
 
     #[test]

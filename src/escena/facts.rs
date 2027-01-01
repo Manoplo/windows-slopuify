@@ -1,12 +1,19 @@
 //! Los datos vivos que un tema puede enseñar: hora, uso del equipo, app activa.
 
-use std::time::{Duration, Instant};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
-use slopuify::theme::{Gauge, text};
+use slopuify::{
+    theme::{Gauge, text},
+    time::{Moment, ahead},
+};
 use windows::Win32::{
     Foundation::FILETIME,
     System::{
-        SystemInformation::{GetLocalTime, GlobalMemoryStatusEx, MEMORYSTATUSEX},
+        SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
         Threading::GetSystemTimes,
     },
 };
@@ -45,14 +52,22 @@ const GONE: Duration = Duration::from_secs(3);
 #[derive(Default)]
 pub struct Facts {
     load: Load,
-    pub hour: u16,
-    pub minute: u16,
-    pub second: u16,
-    date: String,
+    pub now: Moment,
+    /// Minutes each zone is ahead of here, and the minute it was asked.
+    zones: RefCell<HashMap<String, (i64, i32)>>,
     app: String,
     song: Option<Song>,
     /// Since when nobody plays `song`.
     gone: Option<Instant>,
+}
+
+/// From where a text is filled.
+#[derive(Clone, Copy, Default)]
+pub struct View<'a> {
+    /// The place of its hour and its date. `None`: here.
+    pub zone: Option<&'a str>,
+    /// How many months from today the calendar next to it is.
+    pub months: i32,
 }
 
 impl Facts {
@@ -61,15 +76,7 @@ impl Facts {
         if self.gone.is_some_and(|since| since.elapsed() > GONE) {
             (self.song, self.gone) = (None, None);
         }
-        // SAFETY: sin parámetros.
-        let t = unsafe { GetLocalTime() };
-        (self.hour, self.minute, self.second) = (t.wHour, t.wMinute, t.wSecond);
-        self.date = format!(
-            "{}, {} de {}",
-            DAYS[t.wDayOfWeek as usize],
-            t.wDay,
-            MONTHS[t.wMonth as usize - 1]
-        );
+        self.now = Moment::local();
         self.update_app();
     }
 
@@ -108,18 +115,53 @@ impl Facts {
         self.app = "Explorador de archivos".into();
     }
 
-    pub fn fill(&self, template: &str) -> String {
-        text::fill(template, |name| self.get(name).unwrap_or_default())
+    /// Minutes that zone is ahead of here.
+    fn ahead(&self, zone: &str) -> i32 {
+        let minute = self.now.minutes();
+        let mut zones = self.zones.borrow_mut();
+        if let Some((asked, ahead)) = zones.get(zone)
+            && *asked == minute
+        {
+            return *ahead;
+        }
+        // A valid theme only names zones that exist.
+        let ahead = ahead(zone).unwrap_or(0);
+        zones.insert(zone.into(), (minute, ahead));
+        ahead
     }
 
-    fn get(&self, name: &str) -> Option<String> {
+    /// The hour in that zone; `None` is here.
+    pub fn now_in(&self, zone: Option<&str>) -> Moment {
+        zone.map_or(self.now, |z| self.now.plus_minutes(self.ahead(z)))
+    }
+
+    pub fn fill(&self, template: &str) -> String {
+        self.fill_in(template, View::default())
+    }
+
+    pub fn fill_in(&self, template: &str, view: View) -> String {
+        text::fill(template, |name| self.get(name, view).unwrap_or_default())
+    }
+
+    fn get(&self, name: &str, view: View) -> Option<String> {
+        let now = self.now_in(view.zone);
+        let weekday = DAYS[now.weekday as usize];
+        let (year, month) = now.month_at(view.months);
         let percent = |v: f32| format!("{:.0}", v * 100.0);
         let music = |f: fn(&Song) -> String| self.song.as_ref().map(f).unwrap_or_default();
         Some(match name {
-            "time" => format!("{:02}:{:02}", self.hour, self.minute),
-            "hour" => format!("{:02}", self.hour),
-            "minute" => format!("{:02}", self.minute),
-            "date" => self.date.clone(),
+            "time" => format!("{:02}:{:02}", now.hour, now.minute),
+            "hour" => format!("{:02}", now.hour),
+            "minute" => format!("{:02}", now.minute),
+            "date" => {
+                let month = MONTHS[now.month as usize - 1];
+                format!("{weekday}, {} de {month}", now.day)
+            }
+            "weekday" => weekday.into(),
+            "day" => now.day.to_string(),
+            "month" => MONTHS[month as usize - 1].into(),
+            "year" => year.to_string(),
+            "offset" => offset(view.zone.map_or(0, |z| self.ahead(z))),
             "cpu" => percent(self.load.cpu),
             "ram" => percent(self.load.ram),
             "app" => self.app.clone(),
@@ -128,7 +170,7 @@ impl Facts {
             "album" => music(|s| s.album.clone()),
             "elapsed" => music(|s| clock(s.elapsed())),
             "length" => music(|s| clock(s.length)),
-            "greeting" => match self.hour {
+            "greeting" => match now.hour {
                 6..14 => "Buenos días",
                 14..21 => "Buenas tardes",
                 _ => "Buenas noches",
@@ -149,9 +191,24 @@ impl Facts {
         match gauge {
             Gauge::Cpu => self.load.cpu,
             Gauge::Ram => self.load.ram,
-            Gauge::Day => (self.hour as f32 * 60.0 + self.minute as f32) / 1440.0,
+            Gauge::Day => (self.now.hour * 60 + self.now.minute) as f32 / 1440.0,
             Gauge::Song => self.song.as_ref().map_or(0.0, Song::progress),
         }
+    }
+}
+
+/// `+8 h`, `−4:30 h`.
+fn offset(minutes: i32) -> String {
+    let sign = match minutes {
+        0 => return "misma hora".into(),
+        1.. => '+',
+        _ => '−',
+    };
+    let (hours, rest) = (minutes.abs() / 60, minutes.abs() % 60);
+    if rest == 0 {
+        format!("{sign}{hours} h")
+    } else {
+        format!("{sign}{hours}:{rest:02} h")
     }
 }
 
@@ -210,8 +267,42 @@ mod tests {
     #[test]
     fn every_placeholder_has_a_value() {
         for name in text::PLACEHOLDERS {
-            assert!(Facts::default().get(name).is_some(), "falta {name}");
+            let value = Facts::default().get(name, View::default());
+            assert!(value.is_some(), "falta {name}");
         }
+    }
+
+    #[test]
+    fn other_places_have_their_own_hour() {
+        let mut facts = Facts::default();
+        facts.update();
+        let tokyo = View {
+            zone: Some("Asia/Tokyo"),
+            months: 0,
+        };
+        let there = facts.now_in(tokyo.zone);
+        assert_eq!(facts.ahead("Asia/Tokyo"), ahead("Asia/Tokyo").unwrap());
+        assert!(
+            facts
+                .fill_in("{time}", tokyo)
+                .starts_with(&format!("{:02}:", there.hour))
+        );
+        facts.now = Moment {
+            year: 2026,
+            month: 12,
+            day: 31,
+            ..there
+        };
+        let next = View {
+            zone: None,
+            months: 1,
+        };
+        assert_eq!(facts.fill_in("{Month} {year}", next), "Enero 2027");
+        assert_eq!(facts.fill("{day} {month} {year}"), "31 diciembre 2026");
+        assert_eq!(
+            [0, 480, -270].map(offset),
+            ["misma hora", "+8 h", "−4:30 h"]
+        );
     }
 
     #[test]

@@ -36,7 +36,7 @@ Nada más: ni saludo, ni explicaciones, ni propuestas todavía. Pregúntala aunq
 | Dock | en qué borde, y si es una pieza flotante o va de lado a lado | `edge`, `length`, `margin` |
 | Iconos | a color, impresos en una tinta o sobre placas; y si al señalarlos crecen, se asoman o casi no se mueven | `icons`, `hover`, `click` |
 | Barra | sin barra, o una arriba o abajo con hora y datos | pieza `bar` |
-| En el escritorio | reloj, fecha, saludo, música, medidores de procesador y memoria, una frase, o nada | piezas `card` |
+| En el escritorio | reloj digital o de agujas, calendario, hora de otras ciudades (y cuáles), fecha, saludo, música, medidores de procesador y memoria, una frase, o nada | piezas `card` |
 | Letra | moderna, con carácter de libro, de máquina de escribir… | `font` |
 
 No preguntes nada más: tamaños, márgenes, sombras y tiempos son cosa tuya. Tampoco por ocultar el dock, la papelera, el buscador o los iconos del escritorio: eso se cambia en los ajustes de la app.
@@ -106,6 +106,20 @@ Una tarjeta puede enseñar lo que suena en el equipo (Spotify, el navegador…) 
 - `button` con `playPause`, `previous` o `next`. Para darle una placa, un `panel` debajo, con `area` del mismo tamaño.
 
 También cabe en la barra, por ejemplo `"♪ {title}"`: sin música, ese texto desaparece entero.
+
+### Calendario y relojes
+
+Tampoco hay un calendario ni un reloj hechos: se componen en una tarjeta.
+
+- `calendar`: los días del mes, repartidos en `width` y `height`. El nombre del mes va aparte, en un texto con `{Month} {year}`. `today` marca el día de hoy, relleno o solo con contorno (`outline`).
+- Hay meses de cinco semanas y de seis: el alto se reparte solo, y `today.size` tiene que caber con seis.
+- `button` con `previousMonth` y `nextMonth` en la misma tarjeta cambian de mes. Son opcionales; al rato de dejarlo, vuelve solo al de hoy.
+- `hand`: una aguja (`hour`, `minute` o `second`). La esfera la pones tú: un `panel` redondo, `ticks` para las marcas y `numerals` para los números, todos con el mismo centro. Dibuja las agujas después de la esfera; `cap` en la última tapa el centro.
+- Que se distinga la hora del minuto: la aguja de la hora, más corta y más gruesa.
+- Otra ciudad: `"zone": "Asia/Tokyo"` en la aguja o en el texto. Vale para `{time}`, `{date}`, `{weekday}` y `{greeting}`, y `{offset}` da la diferencia, «+8 h». Escribe el nombre de la ciudad como texto normal.
+- Las ciudades son las que le importen a la persona. Si no las ha dicho, elige dos o tres y díselo al entregar.
+
+Cualquier dato con la inicial en mayúscula, `{Month}` o `{Date}`, sale también con mayúscula.
 
 ## 3. Entregar
 

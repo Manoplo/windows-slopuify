@@ -6,7 +6,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Rgb, Rgba};
+use super::{Rgb, Rgba, text};
 
 /// Un borde de la pantalla.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -511,6 +511,10 @@ pub struct BarItem {
     #[schemars(length(min = 1, max = 120))]
     pub text: String,
     pub style: TextStyle,
+    /// Igual que en los textos de las tarjetas: la hora y la fecha, las de ese lugar.
+    #[schemars(length(min = 1, max = 60))]
+    #[serde(default)]
+    pub zone: Option<String>,
     /// Hueco con el elemento anterior.
     #[schemars(range(min = 0, max = 200))]
     #[serde(default = "item_gap")]
@@ -566,7 +570,7 @@ pub struct Card {
     /// Cuándo se ve. Con «music», solo mientras haya música puesta, aunque esté en pausa.
     #[serde(default)]
     pub when: When,
-    #[schemars(length(min = 1, max = 24))]
+    #[schemars(length(min = 1, max = 48))]
     pub content: Vec<Element>,
     #[serde(default)]
     pub enter: Option<Enter>,
@@ -610,6 +614,170 @@ pub enum Element {
     Cover(CoverArt),
     Wave(Wave),
     Button(Button),
+    Calendar(Calendar),
+    Hand(Hand),
+    Ticks(Ticks),
+    Numerals(Numerals),
+}
+
+impl Element {
+    /// Whether it shows or controls the music.
+    pub fn is_musical(&self) -> bool {
+        match self {
+            Self::Text(t) => text::mentions_music(&t.text),
+            Self::Ring(r) => r.value == Gauge::Song,
+            Self::Line(l) => l.value == Gauge::Song,
+            Self::Cover(_) | Self::Wave(_) => true,
+            Self::Button(b) => b.action.months().is_none(),
+            Self::Panel(_)
+            | Self::Calendar(_)
+            | Self::Hand(_)
+            | Self::Ticks(_)
+            | Self::Numerals(_) => false,
+        }
+    }
+}
+
+/// Los días de un mes, en semanas. Empiezan por el día que la persona tenga en Windows. El
+/// nombre del mes va aparte, en un texto con {Month} y {year}.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Calendar {
+    /// Esquina superior izquierda.
+    #[schemars(range(min = 0, max = 2000))]
+    pub x: f32,
+    #[schemars(range(min = 0, max = 1400))]
+    pub y: f32,
+    /// Se reparte entre los siete días.
+    #[schemars(range(min = 100, max = 2000))]
+    pub width: f32,
+    /// Se reparte entre las semanas, que son cinco o seis, y la fila de `weekdays`.
+    #[schemars(range(min = 80, max = 1400))]
+    pub height: f32,
+    pub style: TextStyle,
+    /// Las iniciales de los días, encima. Sin esto, no salen.
+    #[serde(default)]
+    pub weekdays: Option<TextStyle>,
+    /// Color de sábados y domingos. Por defecto, el de los demás.
+    #[serde(default)]
+    pub weekend: Option<Rgba>,
+    /// Color de los días del mes anterior y del siguiente. Sin esto, su hueco queda vacío.
+    #[serde(default)]
+    pub outside: Option<Rgba>,
+    pub today: Today,
+}
+
+/// La marca del día de hoy, detrás de su número.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Today {
+    pub color: Rgba,
+    /// Lado. No puede pisar los días de alrededor.
+    #[schemars(range(min = 8, max = 300))]
+    pub size: f32,
+    /// Radio de las esquinas. Por defecto, un círculo.
+    #[schemars(range(min = 0, max = 150))]
+    #[serde(default)]
+    pub radius: Option<f32>,
+    /// Grosor, para que sea solo un contorno. Sin esto, va rellena.
+    #[schemars(range(min = 0.5, max = 20))]
+    #[serde(default)]
+    pub outline: Option<f32>,
+    /// Color del número. Por defecto, el de los demás.
+    #[serde(default)]
+    pub text: Option<Rgba>,
+}
+
+/// Una aguja de reloj. La esfera se dibuja aparte, con «panel», «ticks» y «numerals».
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Hand {
+    pub value: HandValue,
+    /// Centro de la esfera.
+    #[schemars(range(min = 0, max = 2000))]
+    pub x: f32,
+    #[schemars(range(min = 0, max = 1400))]
+    pub y: f32,
+    /// Del centro a la punta.
+    #[schemars(range(min = 4, max = 700))]
+    pub length: f32,
+    /// Lo que asoma por el otro lado.
+    #[schemars(range(min = 0, max = 200))]
+    #[serde(default)]
+    pub tail: f32,
+    /// Grosor en el centro.
+    #[schemars(range(min = 0.5, max = 60))]
+    pub thickness: f32,
+    /// Grosor en la punta. Por defecto, `thickness`; con menos, se afila.
+    #[schemars(range(min = 0, max = 60))]
+    #[serde(default)]
+    pub tip: Option<f32>,
+    pub color: Rgba,
+    /// Extremos redondos.
+    #[serde(default)]
+    pub round: bool,
+    /// Radio de un círculo en el centro, del mismo color.
+    #[schemars(range(min = 0, max = 100))]
+    #[serde(default)]
+    pub cap: f32,
+    /// Zona horaria, como en los textos. Por defecto, la del equipo.
+    #[schemars(length(min = 1, max = 60))]
+    #[serde(default)]
+    pub zone: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum HandValue {
+    Hour,
+    Minute,
+    Second,
+}
+
+/// Marcas repartidas alrededor de una esfera. Con 60 y otras 12 más largas encima, los
+/// minutos y las horas.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Ticks {
+    /// Centro de la esfera.
+    #[schemars(range(min = 0, max = 2000))]
+    pub x: f32,
+    #[schemars(range(min = 0, max = 1400))]
+    pub y: f32,
+    /// Del centro al extremo de fuera.
+    #[schemars(range(min = 6, max = 700))]
+    pub radius: f32,
+    #[schemars(range(min = 2, max = 120))]
+    pub count: u32,
+    /// Hacia dentro. Igual que `thickness` y con `round`, son puntos.
+    #[schemars(range(min = 0.5, max = 300))]
+    pub length: f32,
+    #[schemars(range(min = 0.5, max = 60))]
+    pub thickness: f32,
+    pub color: Rgba,
+    #[serde(default)]
+    pub round: bool,
+}
+
+/// Los números de una esfera, del 1 al 12.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Numerals {
+    /// Centro de la esfera.
+    #[schemars(range(min = 0, max = 2000))]
+    pub x: f32,
+    #[schemars(range(min = 0, max = 1400))]
+    pub y: f32,
+    /// Del centro de la esfera al de cada número.
+    #[schemars(range(min = 6, max = 700))]
+    pub radius: f32,
+    pub style: TextStyle,
+    /// Solo 12, 3, 6 y 9.
+    #[serde(default)]
+    pub quarters: bool,
+    /// En números romanos.
+    #[serde(default)]
+    pub roman: bool,
 }
 
 /// La portada de lo que suena, cuadrada.
@@ -714,6 +882,20 @@ pub enum Action {
     PlayPause,
     Next,
     Previous,
+    /// Los meses del calendario de la tarjeta. Vuelve solo al de hoy al rato de dejarlo.
+    PreviousMonth,
+    NextMonth,
+}
+
+impl Action {
+    /// How many months it moves the calendar, if that is what it does.
+    pub fn months(self) -> Option<i32> {
+        match self {
+            Self::PreviousMonth => Some(-1),
+            Self::NextMonth => Some(1),
+            Self::PlayPause | Self::Next | Self::Previous => None,
+        }
+    }
 }
 
 /// Una superficie dentro de la tarjeta: un marco, un botón, el hueco de un medidor. Con
@@ -738,9 +920,12 @@ pub struct PanelElement {
 #[serde(deny_unknown_fields)]
 pub struct TextElement {
     /// Una línea de texto. Entre llaves, datos vivos: {time} 09:05, {hour}, {minute},
-    /// {date} «lunes, 28 de diciembre», {greeting} «Buenos días», {cpu} y {ram} de 0 a
+    /// {date} «lunes, 28 de diciembre», {weekday}, {day}, {month} «diciembre» y {year} (los
+    /// del mes que enseñe el calendario de la tarjeta), {greeting} «Buenos días», {cpu} y {ram} de 0 a
     /// 100, {mood} «El equipo está tranquilo», {app} título de la ventana activa. De la
-    /// música: {title}, {artist}, {album}, {elapsed} 1:07 y {length} 3:42.
+    /// música: {title}, {artist}, {album}, {elapsed} 1:07 y {length} 3:42. De otro lugar,
+    /// con `zone`: {offset} «+8 h». Con la inicial en mayúscula, {Month}, el dato también la
+    /// lleva: «Diciembre».
     #[schemars(length(min = 1, max = 200))]
     pub text: String,
     #[schemars(range(min = 0, max = 2000))]
@@ -756,6 +941,11 @@ pub struct TextElement {
     #[schemars(range(min = 20, max = 2000))]
     #[serde(default, rename = "maxWidth")]
     pub max_width: Option<f32>,
+    /// Zona horaria de la hora, la fecha y el saludo de este texto, con su nombre
+    /// internacional: «Asia/Tokyo», «America/New_York». Por defecto, la del equipo.
+    #[schemars(length(min = 1, max = 60))]
+    #[serde(default)]
+    pub zone: Option<String>,
     pub style: TextStyle,
 }
 

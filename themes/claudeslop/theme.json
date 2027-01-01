@@ -124,6 +124,22 @@
         { "type": "wave", "shape": "line", "x": 256, "y": 94, "width": 350, "height": 42, "bars": 26, "thickness": 2.5, "color": "#141413FF" }
       ],
       "enter": { "from": "bottom", "distance": 40, "delay": 450 }
+    },
+    {
+      "type": "card",
+      "anchor": "bottom-right",
+      "x": 70,
+      "y": 60,
+      "width": 330,
+      "height": 330,
+      "surface": { "material": "card" },
+      "movable": true,
+      "content": [
+        { "type": "text", "text": "{Month}", "x": 26, "y": 42, "style": { "size": 32, "color": "#141413FF" } },
+        { "type": "text", "text": "{year}", "x": 304, "y": 46, "align": "right", "style": { "size": 19, "italic": true, "color": "#706E64FF" } },
+        { "type": "calendar", "x": 14, "y": 74, "width": 302, "height": 242, "style": { "font": "Cambria", "size": 17, "color": "#141413FF" }, "weekdays": { "font": "Cambria", "size": 13, "color": "#706E64FF" }, "weekend": "#B4532FFF", "today": { "size": 30, "outline": 2.5, "color": "#D97757FF" } }
+      ],
+      "enter": { "from": "bottom", "distance": 40, "delay": 600 }
     }
   ]
 }

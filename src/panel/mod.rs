@@ -1697,9 +1697,9 @@ impl Panel {
         }
         let locked = self.locked();
         changed |= std::mem::replace(&mut self.dimmed, locked) != locked;
-        let minute = self.props.facts.minute;
+        let minute = self.props.facts.now.minute;
         self.props.facts.update_sample();
-        if self.props.facts.minute != minute {
+        if self.props.facts.now.minute != minute {
             self.paint_pictures()?;
             self.paint_setup()?;
         }

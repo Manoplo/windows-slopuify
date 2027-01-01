@@ -286,6 +286,7 @@ fn act(listened: Option<&Listened>, action: Action) {
         Action::PlayPause => session.TryTogglePlayPauseAsync(),
         Action::Next => session.TrySkipNextAsync(),
         Action::Previous => session.TrySkipPreviousAsync(),
+        Action::PreviousMonth | Action::NextMonth => return,
     };
 }
 

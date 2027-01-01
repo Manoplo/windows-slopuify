@@ -106,7 +106,7 @@ pub fn theme(
                 pen.zoomed(v2(x, y), 1.0, &theme.font, |pen| {
                     let still = card::Look {
                         wave: Some(&sound::sample()),
-                        hover: None,
+                        ..Default::default()
                     };
                     card::paint(pen, theme, c, &props.facts, still)
                 })?;

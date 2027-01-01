@@ -254,7 +254,7 @@ pub struct Dock {
     /// Cuánto se ve, de 0 a 1.
     bin_glow: f32,
     foot: Option<Canvas>,
-    shown: Option<(u16, u16)>,
+    shown: Option<(u32, u32)>,
     pub shelf: Shelf<Look>,
     inside: bool,
     scale: f32,
@@ -579,7 +579,7 @@ impl Dock {
         let (Some(foot), Some(spec)) = (&self.foot, &self.spec.clock) else {
             return Ok(());
         };
-        let now = (facts.hour, facts.minute);
+        let now = (facts.now.hour, facts.now.minute);
         if self.shown == Some(now) {
             return Ok(());
         }

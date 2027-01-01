@@ -208,9 +208,18 @@ impl Scene {
     }
 
     /// What a click on a card asks for.
-    pub fn press(&self, window: HWND, x: f32, y: f32) -> Option<Request> {
-        let card = self.cards.iter().find(|c| c.hwnd == window)?;
-        card.press(x, y)
+    pub fn press(
+        &mut self,
+        ui: &Ui,
+        facts: &Facts,
+        window: HWND,
+        x: f32,
+        y: f32,
+    ) -> Result<Option<Request>> {
+        match self.cards.iter_mut().find(|c| c.hwnd == window) {
+            Some(card) => card.press(ui, facts, x, y),
+            None => Ok(None),
+        }
     }
 
     /// Whether there is a sound wave that can be seen now.

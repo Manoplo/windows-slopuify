@@ -1,10 +1,17 @@
 //! Tarjetas: textos, medidores y botones sobre el escritorio, detrás de las ventanas.
 
-use std::sync::Arc;
+use std::{
+    f32::consts::{PI, TAU},
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-use slopuify::theme::{
-    Action, Anchor, Button, Card as Spec, CoverArt, Element, Enter, Gauge, TextStyle, Theme,
-    Wave as WaveSpec, WaveShape, When, text,
+use slopuify::{
+    theme::{
+        Action, Align, Anchor, Button, Calendar, Card as Spec, CoverArt, Element, Enter, Gauge,
+        Hand, HandValue, Numerals, TextStyle, Theme, Ticks, Wave as WaveSpec, WaveShape, When,
+    },
+    time::{first_weekday, month_grid},
 };
 use windows::{
     UI::Composition::{ContainerVisual, Desktop::DesktopWindowTarget},
@@ -15,7 +22,8 @@ use windows::{
 use windows_numerics::Vector2;
 
 use super::{
-    facts::Facts,
+    facts::{Facts, View},
+    media::Song,
     sound::{BANDS, Levels, REST},
     ui::*,
 };
@@ -26,6 +34,17 @@ const GROW: f32 = 1.12;
 const OFF: f32 = 0.35;
 /// A thin line is hard to hit: at least this high, in logical pixels.
 const SEEK_HEIGHT: f32 = 22.0;
+/// A calendar left on another month goes back to the one of today.
+const BACK: Duration = Duration::from_secs(30);
+/// Ten years, both ways.
+const MONTHS_MAX: i32 = 120;
+/// Straight lines in each round end.
+const CAP_STEPS: usize = 12;
+/// From Sunday.
+const INITIALS: [&str; 7] = ["D", "L", "M", "X", "J", "V", "S"];
+const ROMAN: [&str; 12] = [
+    "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII",
+];
 
 pub struct Card {
     pub hwnd: HWND,
@@ -41,6 +60,9 @@ pub struct Card {
     waves: Vec<Wave>,
     zones: Vec<Zone>,
     hover: Option<usize>,
+    /// How many months from today its calendar is, and when it was last touched.
+    months: i32,
+    touched: Instant,
     /// `None` until it has to decide.
     visible: Option<bool>,
     shown: String,
@@ -66,6 +88,8 @@ pub struct Look<'a> {
     pub wave: Option<&'a Levels>,
     /// The element under the mouse.
     pub hover: Option<usize>,
+    /// How many months from today the calendar is.
+    pub months: i32,
 }
 
 impl Card {
@@ -115,7 +139,7 @@ impl Card {
         set_zones(hwnd, zones.iter().map(|z| z.area).collect());
         let mut card = Self {
             hwnd,
-            musical: spec.when == When::Music || spec.content.iter().any(is_musical),
+            musical: spec.when == When::Music || spec.content.iter().any(Element::is_musical),
             _target: target,
             theme: theme.clone(),
             spec: spec.clone(),
@@ -125,6 +149,8 @@ impl Card {
             waves,
             zones,
             hover: None,
+            months: 0,
+            touched: Instant::now(),
             visible: None,
             shown: String::new(),
         };
@@ -163,7 +189,11 @@ impl Card {
                 return Ok(());
             }
         }
-        let due = facts.second.is_multiple_of(self.spec.every as u16);
+        let due = facts.now.second.is_multiple_of(self.spec.every);
+        let forgotten = self.hover.is_none() && self.touched.elapsed() > BACK;
+        if forgotten {
+            self.months = 0;
+        }
         if !self.shown.is_empty() && !due && !now {
             return Ok(());
         }
@@ -174,7 +204,7 @@ impl Card {
             .content
             .iter()
             .map(|e| match e {
-                Element::Text(t) => facts.fill(&t.text) + "\n",
+                Element::Text(t) => facts.fill_in(&t.text, view(&t.zone, self.months)) + "\n",
                 Element::Ring(r) => format!("{:.2}\n", facts.gauge(r.value)),
                 Element::Line(l) => format!("{:.3}\n", facts.gauge(l.value)),
                 Element::Cover(_) => {
@@ -185,9 +215,16 @@ impl Card {
                     let playing = song.is_some_and(|s| s.playing);
                     format!("{playing} {}\n", works(b.action, facts))
                 }
-                Element::Panel(_) | Element::Wave(_) => "\n".into(),
+                Element::Calendar(_) => {
+                    let now = facts.now;
+                    format!("{} {} {}\n", now.year, now.month, now.day)
+                }
+                Element::Hand(h) => format!("{:.4}\n", turn(h, facts)),
+                Element::Panel(_) | Element::Wave(_) | Element::Ticks(_) | Element::Numerals(_) => {
+                    "\n".into()
+                }
             })
-            .chain([format!("{:?}", self.hover)])
+            .chain([format!("{:?} {}", self.hover, self.months)])
             .collect();
         if key == self.shown {
             return Ok(());
@@ -195,6 +232,7 @@ impl Card {
         let look = Look {
             wave: None,
             hover: self.hover,
+            months: self.months,
         };
         ui.draw(&self.canvas, |pen| {
             paint(pen, &self.theme, &self.spec, facts, look)
@@ -213,18 +251,30 @@ impl Card {
             return Ok(());
         }
         self.hover = hover;
+        self.touched = Instant::now();
         self.update(ui, facts, true)
     }
 
-    pub fn press(&self, x: f32, y: f32) -> Option<Request> {
-        let zone = self.zone(x, y)?;
-        match &self.spec.content[zone.element] {
-            Element::Button(b) => Some(Request::Do(b.action)),
+    /// What it asks for. Its own calendar, it moves by itself.
+    pub fn press(&mut self, ui: &Ui, facts: &Facts, x: f32, y: f32) -> Result<Option<Request>> {
+        let Some(zone) = self.zone(x, y) else {
+            return Ok(None);
+        };
+        Ok(match &self.spec.content[zone.element] {
+            Element::Button(b) => match b.action.months() {
+                Some(months) => {
+                    self.months = (self.months + months).clamp(-MONTHS_MAX, MONTHS_MAX);
+                    self.touched = Instant::now();
+                    self.update(ui, facts, true)?;
+                    None
+                }
+                None => Some(Request::Do(b.action)),
+            },
             _ => {
                 let (from, to) = (zone.area.left as f32, zone.area.right as f32);
                 Some(Request::Seek(((x - from) / (to - from)).clamp(0.0, 1.0)))
             }
-        }
+        })
     }
 
     pub fn shows_wave(&self) -> bool {
@@ -241,23 +291,166 @@ impl Card {
     }
 }
 
-fn is_musical(element: &Element) -> bool {
-    match element {
-        Element::Text(t) => text::mentions_music(&t.text),
-        Element::Ring(r) => r.value == Gauge::Song,
-        Element::Line(l) => l.value == Gauge::Song,
-        Element::Cover(_) | Element::Wave(_) | Element::Button(_) => true,
-        Element::Panel(_) => false,
+fn view(zone: &Option<String>, months: i32) -> View<'_> {
+    View {
+        zone: zone.as_deref(),
+        months,
     }
 }
 
 /// Whether that button would do something now.
 fn works(action: Action, facts: &Facts) -> bool {
-    facts.song().is_some_and(|s| match action {
-        Action::PlayPause => s.toggle,
-        Action::Next => s.next,
-        Action::Previous => s.previous,
-    })
+    let song = |f: fn(&Song) -> bool| facts.song().is_some_and(f);
+    match action {
+        Action::PlayPause => song(|s| s.toggle),
+        Action::Next => song(|s| s.next),
+        Action::Previous => song(|s| s.previous),
+        Action::PreviousMonth | Action::NextMonth => true,
+    }
+}
+
+/// Where a hand points to: the part of a whole turn, from 12.
+fn turn(hand: &Hand, facts: &Facts) -> f32 {
+    let now = facts.now_in(hand.zone.as_deref());
+    match hand.value {
+        HandValue::Hour => (now.hour % 12 * 60 + now.minute) as f32 / 720.0,
+        HandValue::Minute => now.minute as f32 / 60.0,
+        HandValue::Second => now.second as f32 / 60.0,
+    }
+}
+
+/// From the centre of a dial: that far towards that part of the turn.
+fn around(centre: Vector2, turn: f32, far: f32) -> Vector2 {
+    let (sin, cos) = (turn * TAU).sin_cos();
+    v2(centre.x + far * sin, centre.y - far * cos)
+}
+
+/// A straight bar along a radius, from one distance to another, as wide as said at each end.
+fn paint_spoke(
+    pen: &Pen,
+    (centre, turn): (Vector2, f32),
+    (from, to): (f32, f32),
+    (wide, tip): (f32, f32),
+    round: bool,
+    color: windows::UI::Color,
+) -> Result<()> {
+    let (sin, cos) = (turn * TAU).sin_cos();
+    let corner = |far: f32, side: f32| {
+        v2(
+            centre.x + far * sin + side * cos,
+            centre.y - far * cos + side * sin,
+        )
+    };
+    let shape: Vec<Vector2> = if round {
+        // One outline for all: with a translucent colour, two that overlap would show.
+        // The ends are inside the length.
+        let (from, to) = (from + wide / 2.0, to - tip / 2.0);
+        let half = |at: f32, r: f32, start: f32| {
+            (0..=CAP_STEPS).map(move |i| {
+                let (s, c) = (start + PI * i as f32 / CAP_STEPS as f32).sin_cos();
+                corner(at + r * s, -r * c)
+            })
+        };
+        half(to.max(from), tip / 2.0, 0.0)
+            .chain(half(from, wide / 2.0, PI))
+            .collect()
+    } else {
+        vec![
+            corner(from, -wide / 2.0),
+            corner(to, -tip / 2.0),
+            corner(to, tip / 2.0),
+            corner(from, wide / 2.0),
+        ]
+    };
+    let shape = pen.polygon(&shape, &vec![0.0; shape.len()])?;
+    pen.fill(&shape, &pen.ink(color)?);
+    Ok(())
+}
+
+fn paint_hand(pen: &Pen, hand: &Hand, facts: &Facts) -> Result<()> {
+    let s = pen.scale;
+    let centre = v2(hand.x * s, hand.y * s);
+    let wide = hand.thickness * s;
+    let tip = hand.tip.unwrap_or(hand.thickness) * s;
+    let color = hand.color.into();
+    let spoke = (centre, turn(hand, facts));
+    let ends = (-hand.tail * s, hand.length * s);
+    paint_spoke(pen, spoke, ends, (wide, tip), hand.round, color)?;
+    if hand.cap > 0.0 {
+        let r = hand.cap * s;
+        pen.round(centre.x - r, centre.y - r, 2.0 * r, 2.0 * r, r, color)?;
+    }
+    Ok(())
+}
+
+fn paint_ticks(pen: &Pen, t: &Ticks) -> Result<()> {
+    let s = pen.scale;
+    let centre = v2(t.x * s, t.y * s);
+    let ends = ((t.radius - t.length) * s, t.radius * s);
+    let wide = t.thickness * s;
+    for i in 0..t.count {
+        let spoke = (centre, i as f32 / t.count as f32);
+        paint_spoke(pen, spoke, ends, (wide, wide), t.round, t.color.into())?;
+    }
+    Ok(())
+}
+
+fn paint_numerals(pen: &Pen, n: &Numerals) -> Result<()> {
+    let centre = v2(n.x * pen.scale, n.y * pen.scale);
+    for hour in (1..=12usize).filter(|h| !n.quarters || h % 3 == 0) {
+        let at = around(centre, hour as f32 / 12.0, n.radius * pen.scale);
+        let arabic = hour.to_string();
+        let text = if n.roman { ROMAN[hour - 1] } else { &arabic };
+        pen.write(text, at, &n.style, Align::Center)?;
+    }
+    Ok(())
+}
+
+fn paint_calendar(pen: &Pen, c: &Calendar, facts: &Facts, months: i32) -> Result<()> {
+    let s = pen.scale;
+    let first = first_weekday();
+    let (year, month) = facts.now.month_at(months);
+    let days = month_grid(year, month, first);
+    let header = c.weekdays.is_some() as usize;
+    let rows = days.len() / 7 + header;
+    let (wide, high) = (c.width * s / 7.0, c.height * s / rows as f32);
+    let cell = |column: usize, row: usize| {
+        v2(
+            c.x * s + wide * (column as f32 + 0.5),
+            c.y * s + high * (row as f32 + 0.5),
+        )
+    };
+    if let Some(style) = &c.weekdays {
+        for column in 0..7 {
+            let name = INITIALS[(first as usize + column) % 7];
+            pen.write(name, cell(column, 0), style, Align::Center)?;
+        }
+    }
+    for (i, day) in days.iter().enumerate() {
+        let at = cell(i % 7, i / 7 + header);
+        let mut style = c.style.clone();
+        if let (Some(color), 0 | 6) = (c.weekend, day.weekday) {
+            style.color = color;
+        }
+        if !day.inside {
+            let Some(color) = c.outside else { continue };
+            style.color = color;
+        } else if months == 0 && day.day == facts.now.day {
+            let t = &c.today;
+            let side = pen.px(t.size);
+            let radius = t.radius.map_or(side / 2.0, |r| (r * s).min(side / 2.0));
+            let corner = v2(at.x - side / 2.0, at.y - side / 2.0);
+            let shape = pen.rounded(corner, v2(side, side), radius)?;
+            let ink = pen.ink(t.color.into())?;
+            match t.outline {
+                Some(thick) => pen.outline(&shape, &ink, thick * s),
+                None => pen.fill(&shape, &ink),
+            }
+            style.color = t.text.unwrap_or(style.color);
+        }
+        pen.write(&day.day.to_string(), at, &style, Align::Center)?;
+    }
+    Ok(())
 }
 
 /// What can be pressed, in pixels from the corner of a window with that margin.
@@ -451,6 +644,21 @@ fn paint_button(pen: &Pen, b: &Button, facts: &Facts, hover: bool) -> Result<()>
             draw(&[[0.48, -0.44], [-0.28, 0.0], [0.48, 0.44]])?;
             block(-0.47, 0.17, 0.84)
         }
+        Action::PreviousMonth | Action::NextMonth => {
+            let side = if b.action == Action::NextMonth {
+                1.0
+            } else {
+                -1.0
+            };
+            let half = [[-0.24, -0.34], [-0.12, -0.46], [0.34, 0.0]];
+            let rest = [[-0.12, 0.46], [-0.24, 0.34], [0.1, 0.0]];
+            let points: Vec<[f32; 2]> = half
+                .into_iter()
+                .chain(rest)
+                .map(|[x, y]| [x * side, y])
+                .collect();
+            draw(&points)
+        }
     }
 }
 
@@ -460,7 +668,7 @@ pub fn paint(pen: &Pen, theme: &Theme, spec: &Spec, facts: &Facts, look: Look) -
         match element {
             Element::Text(t) => {
                 let at = v2(t.x * pen.scale, t.y * pen.scale);
-                let mut text = facts.fill(&t.text);
+                let mut text = facts.fill_in(&t.text, view(&t.zone, look.months));
                 if let Some(room) = t.max_width {
                     text = pen.shorten(&text, &t.style, room * pen.scale)?;
                 }
@@ -498,6 +706,10 @@ pub fn paint(pen: &Pen, theme: &Theme, spec: &Spec, facts: &Facts, look: Look) -
             }
             Element::Cover(art) => paint_cover(pen, art, facts)?,
             Element::Button(b) => paint_button(pen, b, facts, look.hover == Some(i))?,
+            Element::Calendar(c) => paint_calendar(pen, c, facts, look.months)?,
+            Element::Hand(h) => paint_hand(pen, h, facts)?,
+            Element::Ticks(t) => paint_ticks(pen, t)?,
+            Element::Numerals(n) => paint_numerals(pen, n)?,
             Element::Wave(_) => {}
         }
     }

@@ -12,4 +12,5 @@ pub mod system;
 pub mod taskbar;
 pub mod theme;
 pub mod themes;
+pub mod time;
 pub mod titlebars;
