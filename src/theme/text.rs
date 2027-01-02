@@ -1,9 +1,9 @@
 //! Datos vivos dentro de los textos de un tema: `{time}`, `{cpu}`…
 
 /// Los nombres que un tema puede poner entre llaves.
-pub const PLACEHOLDERS: [&str; 19] = [
-    "time", "hour", "minute", "date", "weekday", "day", "month", "year", "offset", "greeting",
-    "mood", "cpu", "ram", "app", "title", "artist", "album", "elapsed", "length",
+pub const PLACEHOLDERS: [&str; 18] = [
+    "time", "hour", "minute", "date", "weekday", "day", "month", "year", "greeting", "mood", "cpu",
+    "ram", "app", "title", "artist", "album", "elapsed", "length",
 ];
 
 /// The ones that only mean something while there is music.
@@ -11,8 +11,13 @@ const MUSIC: [&str; 5] = ["title", "artist", "album", "elapsed", "length"];
 
 /// Whether a text shows something about the music.
 pub fn mentions_music(text: &str) -> bool {
-    let music = |p: &Part| matches!(p, Part::Data(name) if MUSIC.contains(&&*capital(name).0));
-    parts(text).is_ok_and(|parts| parts.iter().any(music))
+    mentions(text, &MUSIC)
+}
+
+/// Whether a text shows any of those data.
+pub fn mentions(text: &str, names: &[&str]) -> bool {
+    let wanted = |p: &Part| matches!(p, Part::Data(name) if names.contains(&&*capital(name).0));
+    parts(text).is_ok_and(|parts| parts.iter().any(wanted))
 }
 
 /// `{Month}` asks for `{month}` with a capital letter. The name of the data, and whether it does.

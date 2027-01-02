@@ -20,7 +20,6 @@ version = "0.101"
 features = [
     "Foundation",
     "Foundation_Numerics",
-    "Globalization",
     "Graphics",
     "Graphics_DirectX",
     "Graphics_Effects",

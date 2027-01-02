@@ -97,8 +97,8 @@ impl Scene {
         for piece in &theme.pieces {
             match piece {
                 Piece::Bar(b) if b.visible => bars.push(Bar::new(ui, area, theme, b)?),
-                Piece::Card(c) => cards.push(Card::new(ui, screen, theme, c)?),
-                Piece::Bar(_) | Piece::Dock(_) => {}
+                Piece::Card(c) if c.visible => cards.push(Card::new(ui, screen, theme, c)?),
+                Piece::Bar(_) | Piece::Card(_) | Piece::Dock(_) => {}
             }
         }
         // Lo último que se manda al fondo queda más atrás: después de las tarjetas.
@@ -107,7 +107,16 @@ impl Scene {
                 kept.place(theme.desktop_icons)?;
                 Some(kept)
             }
-            (None, Some(b)) => Some(Background::new(ui, screen, b, theme.desktop_icons)?),
+            (None, Some(b)) => {
+                let picture = theme.picture.as_deref();
+                Some(Background::new(
+                    ui,
+                    screen,
+                    b,
+                    picture,
+                    theme.desktop_icons,
+                )?)
+            }
             (None, None) => None,
         };
         if !offscreen() {

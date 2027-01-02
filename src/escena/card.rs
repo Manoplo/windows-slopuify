@@ -22,7 +22,7 @@ use windows::{
 use windows_numerics::Vector2;
 
 use super::{
-    facts::{Facts, View},
+    facts::Facts,
     media::Song,
     sound::{BANDS, Levels, REST},
     ui::*,
@@ -139,7 +139,7 @@ impl Card {
         set_zones(hwnd, zones.iter().map(|z| z.area).collect());
         let mut card = Self {
             hwnd,
-            musical: spec.when == When::Music || spec.content.iter().any(Element::is_musical),
+            musical: spec.is_musical(),
             _target: target,
             theme: theme.clone(),
             spec: spec.clone(),
@@ -204,7 +204,7 @@ impl Card {
             .content
             .iter()
             .map(|e| match e {
-                Element::Text(t) => facts.fill_in(&t.text, view(&t.zone, self.months)) + "\n",
+                Element::Text(t) => facts.fill_at(&t.text, self.months) + "\n",
                 Element::Ring(r) => format!("{:.2}\n", facts.gauge(r.value)),
                 Element::Line(l) => format!("{:.3}\n", facts.gauge(l.value)),
                 Element::Cover(_) => {
@@ -291,13 +291,6 @@ impl Card {
     }
 }
 
-fn view(zone: &Option<String>, months: i32) -> View<'_> {
-    View {
-        zone: zone.as_deref(),
-        months,
-    }
-}
-
 /// Whether that button would do something now.
 fn works(action: Action, facts: &Facts) -> bool {
     let song = |f: fn(&Song) -> bool| facts.song().is_some_and(f);
@@ -311,7 +304,7 @@ fn works(action: Action, facts: &Facts) -> bool {
 
 /// Where a hand points to: the part of a whole turn, from 12.
 fn turn(hand: &Hand, facts: &Facts) -> f32 {
-    let now = facts.now_in(hand.zone.as_deref());
+    let now = facts.now;
     match hand.value {
         HandValue::Hour => (now.hour % 12 * 60 + now.minute) as f32 / 720.0,
         HandValue::Minute => now.minute as f32 / 60.0,
@@ -668,7 +661,7 @@ pub fn paint(pen: &Pen, theme: &Theme, spec: &Spec, facts: &Facts, look: Look) -
         match element {
             Element::Text(t) => {
                 let at = v2(t.x * pen.scale, t.y * pen.scale);
-                let mut text = facts.fill_in(&t.text, view(&t.zone, look.months));
+                let mut text = facts.fill_at(&t.text, look.months);
                 if let Some(room) = t.max_width {
                     text = pen.shorten(&text, &t.style, room * pen.scale)?;
                 }

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     system::data_file,
-    theme::{Anchor, Bar, BarEdge, Dock, Piece, Side, Theme},
+    theme::{Anchor, Bar, BarEdge, Card, Dock, Piece, Side, Theme},
 };
 
 const FILE: &str = "settings.json";
@@ -53,6 +53,9 @@ pub struct Settings {
     pub recycle_bin: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub desktop_icons: Option<bool>,
+    /// The cards put on or taken off, by name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub widgets: BTreeMap<String, bool>,
 }
 
 type All = BTreeMap<String, Settings>;
@@ -92,11 +95,24 @@ pub fn save(theme: &Path, settings: &Settings) -> Result<(), String> {
 }
 
 impl Settings {
+    /// Puts a card on or takes it off. What matches the theme is not saved.
+    pub fn set_widget(&mut self, base: &Theme, name: &str, on: bool) {
+        if base.widgets().iter().any(|w| w.name == name && w.on != on) {
+            self.widgets.insert(name.into(), on);
+        } else {
+            self.widgets.remove(name);
+        }
+    }
+
     /// Deja el tema como lo quiere la persona.
     pub fn apply(&self, theme: &mut Theme) {
         theme.desktop_icons = self.desktop_icons.unwrap_or(theme.desktop_icons);
         for bar in bars(theme) {
             bar.visible = self.bar.unwrap_or(bar.visible);
+        }
+        let names = theme.widgets();
+        for (card, widget) in cards(theme).zip(names) {
+            card.visible = *self.widgets.get(&widget.name).unwrap_or(&card.visible);
         }
         let dock = dock(theme);
         dock.auto_hide = self.auto_hide.unwrap_or(dock.auto_hide);
@@ -148,6 +164,13 @@ fn dock(theme: &mut Theme) -> &mut Dock {
 fn bars(theme: &mut Theme) -> impl Iterator<Item = &mut Bar> {
     theme.pieces.iter_mut().filter_map(|p| match p {
         Piece::Bar(b) => Some(b),
+        _ => None,
+    })
+}
+
+fn cards(theme: &mut Theme) -> impl Iterator<Item = &mut Card> {
+    theme.pieces.iter_mut().filter_map(|p| match p {
+        Piece::Card(c) => Some(c),
         _ => None,
     })
 }
@@ -324,6 +347,26 @@ mod tests {
                 assert!(d.surface.radius <= d.thickness / 2.0 + 0.01, "{name}");
             }
         }
+    }
+
+    #[test]
+    fn widgets_are_put_on_and_taken_off_by_name() {
+        let base = theme("macslop");
+        let mut s = Settings::default();
+        s.set_widget(&base, "Música", false);
+        // One that is no longer in the theme.
+        s.widgets.insert("Otro".into(), false);
+        let t = with("macslop", s.clone());
+        for w in t.widgets() {
+            assert_eq!(w.on, w.name != "Música", "{}", w.name);
+        }
+        assert!(base.plays_music() && !t.plays_music());
+        let json = serde_json::to_string(&s).unwrap();
+        assert_eq!(json, r#"{"widgets":{"Música":false,"Otro":false}}"#);
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), s);
+        s.set_widget(&base, "Música", true);
+        s.set_widget(&base, "Otro", true);
+        assert_eq!(s, Settings::default());
     }
 
     #[test]

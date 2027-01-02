@@ -1663,6 +1663,43 @@ pub fn ms(v: u64) -> TimeSpan {
     }
 }
 
+/// Opens an image, shrunk if it has more than it takes to fill `size`.
+pub fn photo(file: &Path, size: Vector2) -> Result<IWICBitmap> {
+    // SAFETY: llamadas estándar de WIC; los punteros de salida son locales.
+    unsafe {
+        let wic: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let decoder = wic.CreateDecoderFromFilename(
+            &HSTRING::from(file),
+            None,
+            GENERIC_READ,
+            WICDecodeMetadataCacheOnDemand,
+        )?;
+        let frame = decoder.GetFrame(0)?;
+        let (mut w, mut h) = (0, 0);
+        frame.GetSize(&mut w, &mut h)?;
+        let fill = (size.x / w.max(1) as f32).max(size.y / h.max(1) as f32);
+        let shrink = fill.min(1.0);
+        let scaler = wic.CreateBitmapScaler()?;
+        scaler.Initialize(
+            &frame,
+            ((w as f32 * shrink).round() as u32).max(1),
+            ((h as f32 * shrink).round() as u32).max(1),
+            WICBitmapInterpolationModeFant,
+        )?;
+        let converter = wic.CreateFormatConverter()?;
+        converter.Initialize(
+            &scaler,
+            &GUID_WICPixelFormat32bppPBGRA,
+            WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            WICBitmapPaletteTypeCustom,
+        )?;
+        wic.CreateBitmapFromSource(&converter, WICBitmapCacheOnLoad)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

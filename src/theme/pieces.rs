@@ -511,10 +511,6 @@ pub struct BarItem {
     #[schemars(length(min = 1, max = 120))]
     pub text: String,
     pub style: TextStyle,
-    /// Igual que en los textos de las tarjetas: la hora y la fecha, las de ese lugar.
-    #[schemars(length(min = 1, max = 60))]
-    #[serde(default)]
-    pub zone: Option<String>,
     /// Hueco con el elemento anterior.
     #[schemars(range(min = 0, max = 200))]
     #[serde(default = "item_gap")]
@@ -546,6 +542,14 @@ pub enum Opens {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Card {
+    /// Su nombre en la lista de widgets de los ajustes, donde la persona los pone y los
+    /// quita: «Calendario». Corto y sin repetir en el tema.
+    #[schemars(length(min = 1, max = 40))]
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Con `false` empieza sin poner, y la persona puede sacarla en los ajustes.
+    #[serde(default = "yes")]
+    pub visible: bool,
     pub anchor: Anchor,
     /// Desplazamiento desde `anchor`. En los lados, hacia dentro de la pantalla; en el
     /// centro, hacia la derecha.
@@ -578,6 +582,99 @@ pub struct Card {
 
 fn every() -> u32 {
     1
+}
+
+/// What a card is mostly about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Calendar,
+    Music,
+    System,
+    Clock,
+    Greeting,
+    Date,
+    Other,
+}
+
+impl Kind {
+    /// What a card with no name is called.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Calendar => "Calendario",
+            Self::Music => "Música",
+            Self::System => "Sistema",
+            Self::Clock => "Reloj",
+            Self::Greeting => "Saludo",
+            Self::Date => "Fecha",
+            Self::Other => "Tarjeta",
+        }
+    }
+}
+
+impl Card {
+    pub fn is_musical(&self) -> bool {
+        self.when == When::Music || self.content.iter().any(Element::is_musical)
+    }
+
+    pub fn kind(&self) -> Kind {
+        let any = |f: fn(&Element) -> bool| self.content.iter().any(f);
+        let says = |names: &[&str]| {
+            let mut all = self.content.iter();
+            all.any(|e| matches!(e, Element::Text(t) if text::mentions(&t.text, names)))
+        };
+        if any(|e| matches!(e, Element::Calendar(_))) {
+            Kind::Calendar
+        } else if self.is_musical() {
+            Kind::Music
+        } else if any(|e| matches!(e, Element::Hand(_))) || says(&["time", "hour"]) {
+            Kind::Clock
+        } else if says(&["greeting"]) {
+            Kind::Greeting
+        } else if says(&["cpu", "ram"]) {
+            Kind::System
+        } else if says(&["date", "day", "weekday", "month"]) {
+            Kind::Date
+        } else {
+            Kind::Other
+        }
+    }
+}
+
+/// A card, as the list in the settings shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Widget {
+    /// Unique in its theme: the settings remember it by this.
+    pub name: String,
+    pub kind: Kind,
+    pub on: bool,
+}
+
+/// One per card, in the order of the theme.
+pub fn widgets<'a>(cards: impl Iterator<Item = &'a Card>) -> Vec<Widget> {
+    let cards: Vec<_> = cards.collect();
+    let mut taken: Vec<&str> = cards.iter().filter_map(|c| c.name.as_deref()).collect();
+    let mut counts = std::collections::HashMap::new();
+    taken.sort_unstable();
+    let mut list = Vec::new();
+    for card in cards {
+        let kind = card.kind();
+        let name = card.name.clone().unwrap_or_else(|| {
+            let count = counts.entry(kind.label()).or_insert(0);
+            loop {
+                *count += 1;
+                let name = match *count {
+                    1 => kind.label().to_string(),
+                    n => format!("{} {n}", kind.label()),
+                };
+                if taken.binary_search(&name.as_str()).is_err() {
+                    break name;
+                }
+            }
+        });
+        let on = card.visible;
+        list.push(Widget { name, kind, on });
+    }
+    list
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -720,10 +817,6 @@ pub struct Hand {
     #[schemars(range(min = 0, max = 100))]
     #[serde(default)]
     pub cap: f32,
-    /// Zona horaria, como en los textos. Por defecto, la del equipo.
-    #[schemars(length(min = 1, max = 60))]
-    #[serde(default)]
-    pub zone: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -923,9 +1016,8 @@ pub struct TextElement {
     /// {date} «lunes, 28 de diciembre», {weekday}, {day}, {month} «diciembre» y {year} (los
     /// del mes que enseñe el calendario de la tarjeta), {greeting} «Buenos días», {cpu} y {ram} de 0 a
     /// 100, {mood} «El equipo está tranquilo», {app} título de la ventana activa. De la
-    /// música: {title}, {artist}, {album}, {elapsed} 1:07 y {length} 3:42. De otro lugar,
-    /// con `zone`: {offset} «+8 h». Con la inicial en mayúscula, {Month}, el dato también la
-    /// lleva: «Diciembre».
+    /// música: {title}, {artist}, {album}, {elapsed} 1:07 y {length} 3:42. Con la inicial en
+    /// mayúscula, {Month}, el dato también la lleva: «Diciembre».
     #[schemars(length(min = 1, max = 200))]
     pub text: String,
     #[schemars(range(min = 0, max = 2000))]
@@ -941,11 +1033,6 @@ pub struct TextElement {
     #[schemars(range(min = 20, max = 2000))]
     #[serde(default, rename = "maxWidth")]
     pub max_width: Option<f32>,
-    /// Zona horaria de la hora, la fecha y el saludo de este texto, con su nombre
-    /// internacional: «Asia/Tokyo», «America/New_York». Por defecto, la del equipo.
-    #[schemars(length(min = 1, max = 60))]
-    #[serde(default)]
-    pub zone: Option<String>,
     pub style: TextStyle,
 }
 
@@ -1017,14 +1104,18 @@ pub struct Line {
 
 // ---------------------------------------------------------------- fondo
 
-/// Fondo vivo, delante del `wallpaper`. Se para con una ventana maximizada delante.
+/// Fondo vivo: un color liso o el `wallpaper`, con capas encima que pueden moverse. Se para
+/// con una ventana maximizada delante.
 ///
 /// Las posiciones son fracciones de la pantalla, de 0 a 1 desde la esquina superior
 /// izquierda; los tamaños, fracciones de su altura.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Background {
-    pub color: Rgb,
+    /// Color liso que lo cubre todo, también el `wallpaper`. Sin él, las capas van sobre la
+    /// imagen del `wallpaper`.
+    #[serde(default)]
+    pub color: Option<Rgb>,
     /// Milisegundos que tarda en aparecer.
     #[schemars(range(min = 0, max = 3000))]
     #[serde(default = "fade")]

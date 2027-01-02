@@ -79,8 +79,9 @@
     },
     {
       "type": "card",
+      "name": "Reloj",
       "anchor": "center",
-      "x": -260,
+      "x": -410,
       "y": 0,
       "width": 400,
       "height": 400,
@@ -97,8 +98,9 @@
     },
     {
       "type": "card",
+      "name": "Fecha",
       "anchor": "center",
-      "x": 185,
+      "x": 5,
       "y": -156,
       "width": 370,
       "height": 88,
@@ -112,8 +114,9 @@
     },
     {
       "type": "card",
+      "name": "Sistema",
       "anchor": "center",
-      "x": 185,
+      "x": 5,
       "y": 64,
       "width": 370,
       "height": 272,
@@ -136,6 +139,7 @@
     },
     {
       "type": "card",
+      "name": "Música",
       "when": "music",
       "anchor": "center",
       "x": -45,
@@ -163,37 +167,25 @@
     },
     {
       "type": "card",
+      "name": "Calendario",
       "anchor": "center",
-      "x": -45,
-      "y": -290,
-      "width": 830,
-      "height": 120,
+      "x": 370,
+      "y": 0,
+      "width": 300,
+      "height": 400,
       "surface": { "material": "raised", "radius": 48 },
       "movable": true,
       "content": [
-        { "type": "panel", "x": 24, "y": 18, "width": 84, "height": 84, "surface": { "material": "groove", "radius": 42 } },
-        { "type": "ticks", "x": 66, "y": 60, "radius": 35, "count": 12, "length": 3, "thickness": 3, "round": true, "color": "#9AA0AAFF" },
-        { "type": "hand", "value": "hour", "zone": "America/New_York", "x": 66, "y": 60, "length": 17, "thickness": 5, "round": true, "color": "#3C424BFF" },
-        { "type": "hand", "value": "minute", "zone": "America/New_York", "x": 66, "y": 60, "length": 26, "thickness": 3.5, "round": true, "cap": 4.5, "color": "#2F62E8FF" },
-        { "type": "text", "text": "Nueva York", "x": 126, "y": 38, "style": { "size": 14, "weight": 500, "color": "#5C616AFF" } },
-        { "type": "text", "text": "{time}", "zone": "America/New_York", "x": 126, "y": 60, "style": { "size": 21, "weight": 700, "color": "#3C424BFF" } },
-        { "type": "text", "text": "{offset}", "zone": "America/New_York", "x": 126, "y": 83, "style": { "size": 13, "weight": 500, "color": "#5C616AFF" } },
-        { "type": "panel", "x": 324, "y": 18, "width": 84, "height": 84, "surface": { "material": "groove", "radius": 42 } },
-        { "type": "ticks", "x": 366, "y": 60, "radius": 35, "count": 12, "length": 3, "thickness": 3, "round": true, "color": "#9AA0AAFF" },
-        { "type": "hand", "value": "hour", "zone": "Europe/London", "x": 366, "y": 60, "length": 17, "thickness": 5, "round": true, "color": "#3C424BFF" },
-        { "type": "hand", "value": "minute", "zone": "Europe/London", "x": 366, "y": 60, "length": 26, "thickness": 3.5, "round": true, "cap": 4.5, "color": "#2F62E8FF" },
-        { "type": "text", "text": "Londres", "x": 426, "y": 38, "style": { "size": 14, "weight": 500, "color": "#5C616AFF" } },
-        { "type": "text", "text": "{time}", "zone": "Europe/London", "x": 426, "y": 60, "style": { "size": 21, "weight": 700, "color": "#3C424BFF" } },
-        { "type": "text", "text": "{offset}", "zone": "Europe/London", "x": 426, "y": 83, "style": { "size": 13, "weight": 500, "color": "#5C616AFF" } },
-        { "type": "panel", "x": 624, "y": 18, "width": 84, "height": 84, "surface": { "material": "groove", "radius": 42 } },
-        { "type": "ticks", "x": 666, "y": 60, "radius": 35, "count": 12, "length": 3, "thickness": 3, "round": true, "color": "#9AA0AAFF" },
-        { "type": "hand", "value": "hour", "zone": "Asia/Tokyo", "x": 666, "y": 60, "length": 17, "thickness": 5, "round": true, "color": "#3C424BFF" },
-        { "type": "hand", "value": "minute", "zone": "Asia/Tokyo", "x": 666, "y": 60, "length": 26, "thickness": 3.5, "round": true, "cap": 4.5, "color": "#2F62E8FF" },
-        { "type": "text", "text": "Tokio", "x": 726, "y": 38, "style": { "size": 14, "weight": 500, "color": "#5C616AFF" } },
-        { "type": "text", "text": "{time}", "zone": "Asia/Tokyo", "x": 726, "y": 60, "style": { "size": 21, "weight": 700, "color": "#3C424BFF" } },
-        { "type": "text", "text": "{offset}", "zone": "Asia/Tokyo", "x": 726, "y": 83, "style": { "size": 13, "weight": 500, "color": "#5C616AFF" } }
+        { "type": "text", "text": "{Month}", "x": 32, "y": 42, "style": { "size": 20, "weight": 600, "color": "#3C424BFF" } },
+        { "type": "text", "text": "{year}", "x": 32, "y": 65, "style": { "size": 14, "weight": 500, "color": "#5C616AFF" } },
+        { "type": "panel", "x": 184, "y": 34, "width": 38, "height": 38, "surface": { "material": "button", "radius": 19 } },
+        { "type": "button", "action": "previousMonth", "x": 203, "y": 53, "size": 13, "color": "#5C616AFF", "hover": "#2F62E8FF", "area": 38 },
+        { "type": "panel", "x": 232, "y": 34, "width": 38, "height": 38, "surface": { "material": "button", "radius": 19 } },
+        { "type": "button", "action": "nextMonth", "x": 251, "y": 53, "size": 13, "color": "#5C616AFF", "hover": "#2F62E8FF", "area": 38 },
+        { "type": "panel", "x": 20, "y": 92, "width": 260, "height": 286, "surface": { "material": "well", "radius": 32 } },
+        { "type": "calendar", "x": 28, "y": 100, "width": 244, "height": 270, "style": { "size": 14, "weight": 600, "color": "#3C424BFF" }, "weekdays": { "size": 12, "weight": 600, "color": "#5C616AFF" }, "weekend": "#2F62E8FF", "outside": "#3C424B58", "today": { "size": 30, "color": "#2F62E8FF", "text": "#FFFFFFFF" } }
       ],
-      "enter": { "from": "bottom", "distance": 60, "delay": 150 }
+      "enter": { "from": "bottom", "distance": 60, "delay": 500 }
     }
   ]
 }

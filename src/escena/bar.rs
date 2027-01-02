@@ -7,11 +7,7 @@ use windows::{
     core::{Interface, Result},
 };
 
-use super::{
-    apps,
-    facts::{Facts, View},
-    ui::*,
-};
+use super::{apps, facts::Facts, ui::*};
 
 pub struct Bar {
     _target: DesktopWindowTarget,
@@ -159,11 +155,7 @@ pub fn words(spec: &Spec, facts: &Facts) -> Vec<String> {
             if facts.song().is_none() && text::mentions_music(&i.text) {
                 return String::new();
             }
-            let view = View {
-                zone: i.zone.as_deref(),
-                months: 0,
-            };
-            facts.fill_in(&i.text, view)
+            facts.fill(&i.text)
         })
         .collect()
 }

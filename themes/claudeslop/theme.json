@@ -92,6 +92,7 @@
     },
     {
       "type": "card",
+      "name": "Saludo",
       "anchor": "left",
       "x": 234,
       "y": -20,
@@ -108,25 +109,30 @@
     },
     {
       "type": "card",
+      "name": "Música",
       "when": "music",
       "anchor": "bottom-left",
       "x": 240,
       "y": 60,
       "width": 620,
-      "height": 116,
+      "height": 140,
       "content": [
-        { "type": "cover", "x": 0, "y": 4, "size": 108, "empty": "#E8D6B8FF", "print": { "ink": "#262420", "paper": "#F0EEE6" } },
-        { "type": "text", "text": "{title}", "x": 130, "y": 22, "maxWidth": 480, "style": { "size": 30, "color": "#141413FF" } },
-        { "type": "text", "text": "{artist}", "x": 131, "y": 55, "maxWidth": 480, "style": { "size": 19, "italic": true, "color": "#706E64FF" } },
-        { "type": "button", "action": "previous", "x": 142, "y": 94, "size": 16, "color": "#141413FF", "hover": "#D97757FF", "area": 34 },
-        { "type": "button", "action": "playPause", "x": 182, "y": 94, "size": 20, "color": "#D97757FF", "hover": "#141413FF", "area": 40 },
-        { "type": "button", "action": "next", "x": 222, "y": 94, "size": 16, "color": "#141413FF", "hover": "#D97757FF", "area": 34 },
-        { "type": "wave", "shape": "line", "x": 256, "y": 94, "width": 350, "height": 42, "bars": 26, "thickness": 2.5, "color": "#141413FF" }
+        { "type": "cover", "x": 0, "y": 4, "size": 132, "empty": "#E8D6B8FF", "print": { "ink": "#262420", "paper": "#F0EEE6" } },
+        { "type": "text", "text": "{title}", "x": 154, "y": 22, "maxWidth": 456, "style": { "size": 30, "color": "#141413FF" } },
+        { "type": "text", "text": "{artist}", "x": 155, "y": 54, "maxWidth": 456, "style": { "size": 19, "italic": true, "color": "#706E64FF" } },
+        { "type": "button", "action": "previous", "x": 166, "y": 90, "size": 16, "color": "#141413FF", "hover": "#D97757FF", "area": 34 },
+        { "type": "button", "action": "playPause", "x": 206, "y": 90, "size": 20, "color": "#D97757FF", "hover": "#141413FF", "area": 40 },
+        { "type": "button", "action": "next", "x": 246, "y": 90, "size": 16, "color": "#141413FF", "hover": "#D97757FF", "area": 34 },
+        { "type": "wave", "shape": "line", "x": 280, "y": 90, "width": 326, "height": 38, "bars": 26, "thickness": 2.5, "color": "#141413FF" },
+        { "type": "text", "text": "{elapsed}", "x": 155, "y": 125, "style": { "font": "Cambria", "size": 15, "color": "#706E64FF" } },
+        { "type": "line", "value": "song", "x": 204, "y": 125, "width": 352, "thickness": 3, "trackThickness": 1.5, "color": "#D97757FF", "track": "#14141340" },
+        { "type": "text", "text": "{length}", "x": 606, "y": 125, "align": "right", "style": { "font": "Cambria", "size": 15, "color": "#706E64FF" } }
       ],
       "enter": { "from": "bottom", "distance": 40, "delay": 450 }
     },
     {
       "type": "card",
+      "name": "Calendario",
       "anchor": "bottom-right",
       "x": 70,
       "y": 60,
@@ -136,8 +142,10 @@
       "movable": true,
       "content": [
         { "type": "text", "text": "{Month}", "x": 26, "y": 42, "style": { "size": 32, "color": "#141413FF" } },
-        { "type": "text", "text": "{year}", "x": 304, "y": 46, "align": "right", "style": { "size": 19, "italic": true, "color": "#706E64FF" } },
-        { "type": "calendar", "x": 14, "y": 74, "width": 302, "height": 242, "style": { "font": "Cambria", "size": 17, "color": "#141413FF" }, "weekdays": { "font": "Cambria", "size": 13, "color": "#706E64FF" }, "weekend": "#B4532FFF", "today": { "size": 30, "outline": 2.5, "color": "#D97757FF" } }
+        { "type": "text", "text": "{year}", "x": 240, "y": 46, "align": "right", "style": { "size": 19, "italic": true, "color": "#706E64FF" } },
+        { "type": "button", "action": "previousMonth", "x": 266, "y": 44, "size": 14, "color": "#141413FF", "hover": "#D97757FF", "area": 34 },
+        { "type": "button", "action": "nextMonth", "x": 300, "y": 44, "size": 14, "color": "#141413FF", "hover": "#D97757FF", "area": 34 },
+        { "type": "calendar", "x": 14, "y": 74, "width": 302, "height": 242, "style": { "font": "Cambria", "size": 17, "color": "#141413FF" }, "weekdays": { "font": "Cambria", "size": 13, "color": "#706E64FF" }, "weekend": "#B4532FFF", "outside": "#14141348", "today": { "size": 30, "outline": 2.5, "color": "#D97757FF" } }
       ],
       "enter": { "from": "bottom", "distance": 40, "delay": 600 }
     }

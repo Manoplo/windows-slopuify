@@ -46,10 +46,19 @@
     },
     "Background": {
       "additionalProperties": false,
-      "description": "Fondo vivo, delante del `wallpaper`. Se para con una ventana maximizada delante.\n\nLas posiciones son fracciones de la pantalla, de 0 a 1 desde la esquina superior\nizquierda; los tamaños, fracciones de su altura.",
+      "description": "Fondo vivo: un color liso o el `wallpaper`, con capas encima que pueden moverse. Se para\ncon una ventana maximizada delante.\n\nLas posiciones son fracciones de la pantalla, de 0 a 1 desde la esquina superior\nizquierda; los tamaños, fracciones de su altura.",
       "properties": {
         "color": {
-          "$ref": "#/$defs/Rgb"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rgb"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Color liso que lo cubre todo, también el `wallpaper`. Sin él, las capas van sobre la\nimagen del `wallpaper`."
         },
         "fade": {
           "default": 500,
@@ -68,9 +77,6 @@
           "type": "array"
         }
       },
-      "required": [
-        "color"
-      ],
       "type": "object"
     },
     "BarEdge": {
@@ -110,16 +116,6 @@
           "maxLength": 120,
           "minLength": 1,
           "type": "string"
-        },
-        "zone": {
-          "default": null,
-          "description": "Igual que en los textos de las tarjetas: la hora y la fecha, las de ese lugar.",
-          "maxLength": 60,
-          "minLength": 1,
-          "type": [
-            "string",
-            "null"
-          ]
         }
       },
       "required": [
@@ -225,7 +221,7 @@
               "$ref": "#/$defs/TextStyle"
             },
             "text": {
-              "description": "Una línea de texto. Entre llaves, datos vivos: {time} 09:05, {hour}, {minute},\n{date} «lunes, 28 de diciembre», {weekday}, {day}, {month} «diciembre» y {year} (los\ndel mes que enseñe el calendario de la tarjeta), {greeting} «Buenos días», {cpu} y {ram} de 0 a\n100, {mood} «El equipo está tranquilo», {app} título de la ventana activa. De la\nmúsica: {title}, {artist}, {album}, {elapsed} 1:07 y {length} 3:42. De otro lugar,\ncon `zone`: {offset} «+8 h». Con la inicial en mayúscula, {Month}, el dato también la\nlleva: «Diciembre».",
+              "description": "Una línea de texto. Entre llaves, datos vivos: {time} 09:05, {hour}, {minute},\n{date} «lunes, 28 de diciembre», {weekday}, {day}, {month} «diciembre» y {year} (los\ndel mes que enseñe el calendario de la tarjeta), {greeting} «Buenos días», {cpu} y {ram} de 0 a\n100, {mood} «El equipo está tranquilo», {app} título de la ventana activa. De la\nmúsica: {title}, {artist}, {album}, {elapsed} 1:07 y {length} 3:42. Con la inicial en\nmayúscula, {Month}, el dato también la lleva: «Diciembre».",
               "maxLength": 200,
               "minLength": 1,
               "type": "string"
@@ -246,16 +242,6 @@
               "maximum": 1400,
               "minimum": 0,
               "type": "number"
-            },
-            "zone": {
-              "default": null,
-              "description": "Zona horaria de la hora, la fecha y el saludo de este texto, con su nombre\ninternacional: «Asia/Tokyo», «America/New_York». Por defecto, la del equipo.",
-              "maxLength": 60,
-              "minLength": 1,
-              "type": [
-                "string",
-                "null"
-              ]
             }
           },
           "required": [
@@ -801,16 +787,6 @@
               "maximum": 1400,
               "minimum": 0,
               "type": "number"
-            },
-            "zone": {
-              "default": null,
-              "description": "Zona horaria, como en los textos. Por defecto, la del equipo.",
-              "maxLength": 60,
-              "minLength": 1,
-              "type": [
-                "string",
-                "null"
-              ]
             }
           },
           "required": [
@@ -1874,6 +1850,16 @@
               "description": "Si se puede arrastrar con el ratón.",
               "type": "boolean"
             },
+            "name": {
+              "default": null,
+              "description": "Su nombre en la lista de widgets de los ajustes, donde la persona los pone y los\nquita: «Calendario». Corto y sin repetir en el tema.",
+              "maxLength": 40,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "surface": {
               "anyOf": [
                 {
@@ -1887,6 +1873,11 @@
             "type": {
               "const": "card",
               "type": "string"
+            },
+            "visible": {
+              "default": true,
+              "description": "Con `false` empieza sin poner, y la persona puede sacarla en los ajustes.",
+              "type": "boolean"
             },
             "when": {
               "$ref": "#/$defs/When",
@@ -2361,7 +2352,7 @@
           "type": "null"
         }
       ],
-      "description": "Sin esta parte se ve el `wallpaper`."
+      "description": "Sin esta parte se ve el `wallpaper`, quieto."
     },
     "description": {
       "default": null,

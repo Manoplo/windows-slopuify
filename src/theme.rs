@@ -15,7 +15,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{colors::accent_palette, time::zone_exists};
+use crate::colors::accent_palette;
 
 mod check;
 mod pieces;
@@ -61,9 +61,12 @@ pub struct Theme {
     pub font: String,
     /// Los materiales del tema, con el nombre que quieras: «cristal», «papel»…
     pub materials: BTreeMap<String, Material>,
-    /// Sin esta parte se ve el `wallpaper`.
+    /// Sin esta parte se ve el `wallpaper`, quieto.
     #[serde(default)]
     pub background: Option<Background>,
+    /// The `wallpaper` file, when the theme lets it be seen. Filled in by `load`.
+    #[serde(skip)]
+    pub picture: Option<PathBuf>,
     /// Si se ven los iconos que el usuario tiene en su escritorio de Windows, por encima
     /// del fondo y por debajo de las piezas. El usuario puede cambiarlo en los ajustes.
     #[serde(default)]
@@ -310,9 +313,11 @@ impl Theme {
     pub fn load(path: &Path) -> Result<Self, ThemeError> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| ThemeError(vec![format!("no se pudo leer {}: {e}", path.display())]))?;
-        let theme = Self::parse(&text)?;
+        let mut theme = Self::parse(&text)?;
         // Un tema cuyo fondo falta no es válido, aunque el JSON esté bien.
-        theme.wallpaper_path(path.parent().unwrap_or(Path::new(".")))?;
+        let image = theme.wallpaper_path(path.parent().unwrap_or(Path::new(".")))?;
+        let plain = theme.background.as_ref().and_then(|b| b.color);
+        theme.picture = image.filter(|_| plain.is_none());
         Ok(theme)
     }
 
@@ -364,8 +369,16 @@ impl Theme {
                 .into_iter()
                 .flatten()
                 .any(|item| text::mentions_music(&item.text)),
-            Piece::Card(c) => c.when == When::Music || c.content.iter().any(Element::is_musical),
+            Piece::Card(c) => c.visible && c.is_musical(),
         })
+    }
+
+    /// The cards, for the person to choose which ones are on.
+    pub fn widgets(&self) -> Vec<Widget> {
+        pieces::widgets(self.pieces.iter().filter_map(|p| match p {
+            Piece::Card(c) => Some(c),
+            _ => None,
+        }))
     }
 
     pub fn material(&self, surface: &Surface) -> &Material {
@@ -375,6 +388,14 @@ impl Theme {
     /// Reglas entre varios campos, que el esquema no puede expresar.
     fn check(&self) -> Vec<String> {
         let mut errors = Vec::new();
+        if let Some(b) = &self.background
+            && b.color.is_none()
+            && self.wallpaper.is_none()
+        {
+            errors.push(
+                "background.color: falta; solo sobra si hay una imagen en `wallpaper`".into(),
+            );
+        }
         let docks = self
             .pieces
             .iter()
@@ -386,6 +407,7 @@ impl Theme {
             ));
         }
         let mut edges: Vec<Side> = Vec::new();
+        let mut names: Vec<&str> = Vec::new();
         for (i, piece) in self.pieces.iter().enumerate() {
             let at = format!("pieces[{i}]");
             let edge = match piece {
@@ -405,12 +427,17 @@ impl Theme {
                             if let Some(why) = text::problem(&item.text) {
                                 errors.push(format!("{at}.{side}[{n}].text: {why}"));
                             }
-                            check_zone(&item.zone, &format!("{at}.{side}[{n}]"), &mut errors);
                         }
                     }
                     Some(b.edge.into())
                 }
                 Piece::Card(c) => {
+                    if let Some(name) = c.name.as_deref() {
+                        if names.contains(&name) {
+                            errors.push(format!("{at}.name: ya hay otra tarjeta «{name}»"));
+                        }
+                        names.push(name);
+                    }
                     if let Some(s) = &c.surface {
                         self.check_surface(s, c.width.min(c.height), &at, &mut errors);
                         self.check_raised(s, &at, &mut errors);
@@ -419,8 +446,6 @@ impl Theme {
                     for (n, element) in c.content.iter().enumerate() {
                         let here = format!("{at}.content[{n}]");
                         match element {
-                            Element::Text(t) => check_zone(&t.zone, &here, &mut errors),
-                            Element::Hand(h) => check_zone(&h.zone, &here, &mut errors),
                             Element::Button(b) if b.action.months().is_some() && !calendar => {
                                 errors.push(format!(
                                     "{here}.action: cambia el mes, y esta tarjeta no tiene ningún \"calendar\""
@@ -503,16 +528,6 @@ impl Theme {
             }
         }
         errors
-    }
-}
-
-fn check_zone(zone: &Option<String>, at: &str, errors: &mut Vec<String>) {
-    if let Some(zone) = zone
-        && !zone_exists(zone)
-    {
-        errors.push(format!(
-            "{at}.zone: {zone:?} no es una zona horaria; usa su nombre internacional, como \"Asia/Tokyo\" o \"America/New_York\""
-        ));
     }
 }
 
@@ -818,19 +833,11 @@ mod tests {
 
     #[test]
     fn clocks_and_calendars_are_checked() {
-        let hand = |zone: &str| {
-            serde_json::json!({
-                "type": "hand", "value": "hour", "x": 50, "y": 50, "length": 20,
-                "thickness": 3, "color": "#FFFFFFFF", "zone": zone
-            })
-        };
-        let theme = with(&[("/pieces/2/content/-", hand("Asia/Tokyo"))]).unwrap();
-        // Moving the month is not about the music.
-        assert!(
-            matches!(&theme.pieces[2], Piece::Card(c) if !c.content.iter().any(Element::is_musical))
-        );
-        let e = problems(&[("/pieces/2/content/-", hand("Asia/Tokio"))]);
-        assert!(e[0].contains("Asia/Tokyo") && e.len() == 1, "{e:?}");
+        let hand = serde_json::json!({
+            "type": "hand", "value": "hour", "x": 50, "y": 50, "length": 20,
+            "thickness": 3, "color": "#FFFFFFFF"
+        });
+        with(&[("/pieces/2/content/-", hand)]).unwrap();
         let turn = serde_json::json!({
             "type": "button", "action": "nextMonth", "x": 50, "y": 50, "size": 12,
             "color": "#FFFFFFFF"
@@ -845,9 +852,47 @@ mod tests {
         let e = problems(&[("/pieces/2/content/-", turn.clone())]);
         assert!(e[0].contains("calendar"), "{e:?}");
         let turn = ("/pieces/2/content/-", turn);
-        with(&[turn.clone(), ("/pieces/2/content/-", month(30.0))]).unwrap();
+        let theme = with(&[turn.clone(), ("/pieces/2/content/-", month(30.0))]).unwrap();
+        // Moving the month is not about the music.
+        assert!(matches!(&theme.pieces[2], Piece::Card(c) if c.kind() == Kind::Calendar));
         let e = problems(&[turn, ("/pieces/2/content/-", month(31.0))]);
         assert!(e[0].contains("máximo 30"), "{e:?}");
+    }
+
+    #[test]
+    fn every_widget_has_its_own_name() {
+        let names =
+            |t: &Theme| -> Vec<String> { t.widgets().into_iter().map(|w| w.name).collect() };
+        let card = |name: Option<&str>, text: &str| {
+            let style = serde_json::json!({ "size": 12, "color": "#FFFFFFFF" });
+            let content = serde_json::json!([
+                { "type": "text", "text": text, "x": 0, "y": 20, "style": style }
+            ]);
+            let mut card = serde_json::json!({
+                "type": "card", "anchor": "left", "x": 0, "y": 0, "width": 90, "height": 40,
+                "content": content
+            });
+            if let Some(name) = name {
+                card["name"] = name.into();
+            }
+            ("/pieces/-", card)
+        };
+        let own = names(&Theme::builtin().unwrap());
+        let theme = with(&[
+            card(None, "{hour}"),
+            card(None, "{greeting}"),
+            card(None, "Hola"),
+            card(None, "Adiós"),
+            card(Some("Tarjeta 2"), "Otra"),
+        ])
+        .unwrap();
+        assert!(own.iter().any(|n| n == "Reloj"));
+        assert_eq!(
+            names(&theme)[own.len()..],
+            ["Reloj 2", "Saludo", "Tarjeta", "Tarjeta 3", "Tarjeta 2"]
+        );
+        let e = problems(&[card(Some("Reloj"), "{time}")]);
+        assert!(e[0].contains("«Reloj»"), "{e:?}");
     }
 
     #[test]
@@ -888,6 +933,30 @@ mod tests {
                 "{bad} debería rechazarse"
             );
         }
+    }
+
+    #[test]
+    fn the_image_shows_only_without_a_plain_color() {
+        let dir = std::env::temp_dir().join(format!("slopuify-picture-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("w.png"), "x").unwrap();
+        let mut value: Value = serde_json::from_str(DEFAULT_THEME).unwrap();
+        value["wallpaper"] = "w.png".into();
+        let load = |value: &Value| {
+            let file = dir.join("theme.json");
+            std::fs::write(&file, value.to_string()).unwrap();
+            Theme::load(&file)
+        };
+        let covered = load(&value).unwrap().picture;
+        value["background"].as_object_mut().unwrap().remove("color");
+        let seen = load(&value).unwrap().picture;
+        value.as_object_mut().unwrap().remove("wallpaper");
+        let neither = load(&value).unwrap_err().to_string();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(covered, None);
+        assert_eq!(seen, Some(dir.join("w.png")));
+        assert!(neither.contains("background.color"), "{neither}");
     }
 
     /// Si falla: `cargo run --bin slop -- schema themes/theme.schema.json`

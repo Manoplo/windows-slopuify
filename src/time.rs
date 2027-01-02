@@ -1,12 +1,11 @@
-//! Dates and clocks: the calendar of a month, and what time it is somewhere else.
+//! Dates: what the clock says now, and the calendar of a month.
 
 use windows::{
-    Globalization::Calendar,
     Win32::{
         Globalization::{GetLocaleInfoEx, LOCALE_IFIRSTDAYOFWEEK},
         System::SystemInformation::GetLocalTime,
     },
-    core::{HSTRING, PCWSTR, Result, h},
+    core::PCWSTR,
 };
 
 /// A date and an hour, as a clock on the wall would say them.
@@ -24,7 +23,15 @@ pub struct Moment {
 
 impl Default for Moment {
     fn default() -> Self {
-        Self::from_seconds(0)
+        Self {
+            year: 1970,
+            month: 1,
+            day: 1,
+            weekday: 4,
+            hour: 0,
+            minute: 0,
+            second: 0,
+        }
     }
 }
 
@@ -42,34 +49,6 @@ impl Moment {
             minute: t.wMinute.into(),
             second: t.wSecond.into(),
         }
-    }
-
-    fn seconds(&self) -> i64 {
-        let days = days_since_1970(self.year, self.month, self.day);
-        days * 86400 + (self.hour * 3600 + self.minute * 60 + self.second) as i64
-    }
-
-    fn from_seconds(seconds: i64) -> Self {
-        let (days, rest) = (seconds.div_euclid(86400), seconds.rem_euclid(86400) as u32);
-        let (year, month, day) = date(days);
-        Self {
-            year,
-            month,
-            day,
-            weekday: weekday(days),
-            hour: rest / 3600,
-            minute: rest / 60 % 60,
-            second: rest % 60,
-        }
-    }
-
-    pub fn plus_minutes(&self, minutes: i32) -> Self {
-        Self::from_seconds(self.seconds() + minutes as i64 * 60)
-    }
-
-    /// Minutes since 1970: changes once a minute.
-    pub fn minutes(&self) -> i64 {
-        self.seconds().div_euclid(60)
     }
 
     /// Year and month, that many months from here.
@@ -149,35 +128,6 @@ pub fn first_weekday() -> u32 {
     }
 }
 
-/// What time it is in a zone of the IANA list, such as «Asia/Tokyo».
-fn there(zone: &str) -> Result<Moment> {
-    let c = Calendar::new()?;
-    c.ChangeCalendarSystem(h!("GregorianCalendar"))?;
-    c.ChangeClock(h!("24HourClock"))?;
-    c.ChangeTimeZone(&HSTRING::from(zone))?;
-    Ok(Moment {
-        year: c.Year()?,
-        month: c.Month()? as u32,
-        day: c.Day()? as u32,
-        weekday: c.DayOfWeek()?.0 as u32,
-        hour: c.Hour()? as u32,
-        minute: c.Minute()? as u32,
-        second: c.Second()? as u32,
-    })
-}
-
-/// Minutes that zone is ahead of this PC now.
-pub fn ahead(zone: &str) -> Result<i32> {
-    let there = there(zone)?.seconds();
-    // Both readings are an instant apart.
-    let seconds = there - Moment::local().seconds();
-    Ok((seconds as f64 / 60.0).round() as i32)
-}
-
-pub fn zone_exists(zone: &str) -> bool {
-    there(zone).is_ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,11 +140,13 @@ mod tests {
         }
         assert_eq!(date(days_since_1970(2028, 2, 29)), (2028, 2, 29));
         let now = Moment::local();
-        assert_eq!(Moment::from_seconds(now.seconds()), now);
-        let eve = Moment::from_seconds(days_since_1970(2026, 12, 31) * 86400 + 23 * 3600);
-        let later = eve.plus_minutes(90);
-        assert_eq!((later.year, later.month, later.day), (2027, 1, 1));
-        assert_eq!((later.hour, later.minute, later.weekday), (0, 30, 5));
+        let today = days_since_1970(now.year, now.month, now.day);
+        assert_eq!(weekday(today), now.weekday);
+        let eve = Moment {
+            year: 2026,
+            month: 12,
+            ..Default::default()
+        };
         assert_eq!(eve.month_at(2), (2027, 2));
         assert_eq!(eve.month_at(-12), (2025, 12));
     }
@@ -214,33 +166,5 @@ mod tests {
         // Six weeks.
         assert_eq!(month_grid(2026, 8, 1).len(), 42);
         assert!(first_weekday() < 7);
-    }
-
-    #[test]
-    fn zones_come_from_windows() {
-        for zone in [
-            "Asia/Tokyo",
-            "America/New_York",
-            "Europe/London",
-            "Asia/Kolkata",
-            "America/Argentina/Buenos_Aires",
-            "Australia/Sydney",
-            "Pacific/Auckland",
-            "Etc/UTC",
-        ] {
-            assert!(zone_exists(zone), "{zone}");
-        }
-        for zone in ["Asia/Tokio", "Tokyo", "", "Europa/Madrid"] {
-            assert!(!zone_exists(zone), "{zone}");
-        }
-        // Neither of them changes the clock in summer.
-        assert_eq!(
-            ahead("Asia/Kolkata").unwrap() - ahead("Etc/UTC").unwrap(),
-            330
-        );
-        assert_eq!(
-            ahead("Asia/Tokyo").unwrap() - ahead("Etc/UTC").unwrap(),
-            540
-        );
     }
 }
