@@ -2,7 +2,7 @@
 
 use slopuify::{
     settings::{self, IconSize, Settings},
-    theme::{Align, Side, TextStyle, Theme},
+    theme::{Align, Kind, Side, TextStyle, Theme},
 };
 use windows::core::Result;
 use windows_numerics::Vector2;
@@ -22,7 +22,7 @@ const CAPTION: f32 = 96.0;
 const FOOT: f32 = 58.0;
 const ROW_MAX: f32 = 74.0;
 /// Cuántas opciones hay.
-const ROWS: usize = 9;
+const ROWS: usize = 10;
 /// La lista de apps: lo que ocupan su cabecera y cada fila.
 const TOP: f32 = 76.0;
 const CHOICE: f32 = 54.0;
@@ -41,11 +41,20 @@ pub enum Act {
     Bin,
     DesktopIcons,
     Reset,
-    /// Entrar en la lista de apps, y volver.
+    /// Into one of the lists, and back.
+    Open(List),
+    ListBack,
+    /// Puts on or takes off what is in that row.
+    Row(usize),
+}
+
+/// What can be chosen in a list, one by one.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum List {
+    /// The apps in the dock, the same ones in every theme.
     Apps,
-    AppsBack,
-    /// Poner o quitar la app de esa fila.
-    App(usize),
+    /// The cards of this theme.
+    Widgets,
 }
 
 /// Una zona que se puede pulsar.
@@ -97,7 +106,7 @@ pub fn change(act: Act, base: &Theme, theme: &Theme, settings: &mut Settings) {
         Act::Edge(edge) => settings.edge = (edge != was.edge).then_some(edge),
         Act::Icons(size) => settings.icons = (size != IconSize::Medium).then_some(size),
         Act::Reset => *settings = Settings::default(),
-        Act::Back | Act::Step(_) | Act::Apps | Act::AppsBack | Act::App(_) => {}
+        Act::Back | Act::Step(_) | Act::Open(_) | Act::ListBack | Act::Row(_) => {}
     }
 }
 
@@ -156,6 +165,18 @@ pub fn paint_picture(
 fn box_of(at: Vector2, size: Vector2) -> [Vector2; 4] {
     let (x, y) = (at.x + size.x, at.y + size.y);
     [at, v2(x, at.y), v2(x, y), v2(at.x, y)]
+}
+
+fn widget_symbol(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Calendar => "\u{E787}",
+        Kind::Music => "\u{EC4F}",
+        Kind::System => "\u{EC4A}",
+        Kind::Clock => "\u{E823}",
+        Kind::Greeting => "\u{E76E}",
+        Kind::Date => "\u{E8BF}",
+        Kind::Other => "\u{E8A5}",
+    }
 }
 
 fn symbols(size: f32, color: slopuify::theme::Rgb) -> slopuify::theme::TextStyle {
@@ -433,23 +454,17 @@ impl Page<'_> {
             1 => "1 elegida".into(),
             n => format!("{n} elegidas"),
         };
+        self.entry(next(), "Elegir aplicaciones del dock", &count, List::Apps)?;
+
+        let widgets = theme.widgets();
         let row = next();
-        self.words(row, "Elegir aplicaciones del dock", &count, true)?;
-        let (at_row, size_row) = row;
-        let side = pen.px(34.0);
-        let lit = self.lit(Act::Apps);
-        let corner = v2(
-            at_row.x + size_row.x - side,
-            (at_row.y + (size_row.y - side) / 2.0).round(),
-        );
-        let shade = veil(if lit { 0x30 } else { 0x16 });
-        pen.round(corner.x, corner.y, side, side, pen.px(10.0), shade)?;
-        if self.focus == Some(Act::Apps) {
-            ring(pen, corner, v2(side, side), 10.0)?;
+        if widgets.is_empty() {
+            self.words(row, "Widgets del escritorio", "Este tema no tiene", false)?;
+        } else {
+            let on = widgets.iter().filter(|w| w.on).count();
+            let count = format!("{on} de {} puestos", widgets.len());
+            self.entry(row, "Widgets del escritorio", &count, List::Widgets)?;
         }
-        let middle = v2(corner.x + side / 2.0, corner.y + side / 2.0);
-        pen.write("\u{E76C}", middle, &symbols(14.0, TEXT), Align::Center)?;
-        self.zone(at_row, size_row, Act::Apps);
 
         let row = next();
         if settings::has_bar(base) {
@@ -534,6 +549,24 @@ impl Page<'_> {
         pen.rect(at.x, at.y + size.y - line, size.x, line, veil(0x14))
     }
 
+    /// An option that opens a list.
+    fn entry(&mut self, row: (Vector2, Vector2), name: &str, note: &str, list: List) -> Result<()> {
+        let (pen, act) = (self.pen, Act::Open(list));
+        self.words(row, name, note, true)?;
+        let (at, size) = row;
+        let side = pen.px(34.0);
+        let corner = v2(at.x + size.x - side, (at.y + (size.y - side) / 2.0).round());
+        let shade = veil(if self.lit(act) { 0x30 } else { 0x16 });
+        pen.round(corner.x, corner.y, side, side, pen.px(10.0), shade)?;
+        if self.focus == Some(act) {
+            ring(pen, corner, v2(side, side), 10.0)?;
+        }
+        let middle = v2(corner.x + side / 2.0, corner.y + side / 2.0);
+        pen.write("\u{E76C}", middle, &symbols(14.0, TEXT), Align::Center)?;
+        self.zone(at, size, act);
+        Ok(())
+    }
+
     fn switch(
         &mut self,
         row: (Vector2, Vector2),
@@ -610,16 +643,25 @@ impl Page<'_> {
     }
 }
 
-/// Una app de la lista.
+/// A row of a list.
 pub struct Choice {
     pub name: String,
+    /// What the name stands for: the path of the app, or the widget itself.
     pub target: String,
-    pub icon: Option<Pixels>,
+    pub icon: Icon,
     pub on: bool,
 }
 
-/// La lista de apps, tal como hay que pintarla.
+pub enum Icon {
+    /// Yet to be found.
+    Pending,
+    App(Pixels),
+    Widget(Kind),
+}
+
+/// A list, as it has to be painted.
 pub struct Picker<'a> {
+    pub list: List,
     /// Ocupa toda la tarjeta.
     pub size: Vector2,
     pub rows: &'a [Choice],
@@ -695,14 +737,25 @@ impl Page<'_> {
         let (pad, top) = (pen.px(PAD), pen.px(TOP));
         let side = pen.px(38.0);
         let corner = v2(pad, ((top - side) / 2.0).round());
-        self.button(corner, v2(side, side), Act::AppsBack, false)?;
+        self.button(corner, v2(side, side), Act::ListBack, false)?;
         let middle = v2(corner.x + side / 2.0, corner.y + side / 2.0);
         pen.write("\u{E72B}", middle, &symbols(15.0, TEXT), Align::Center)?;
         let x = corner.x + side + pen.px(14.0);
         let title = style(16.0, 600, TEXT);
         let up = v2(x, middle.y - pen.px(10.0));
-        pen.write("Aplicaciones del dock", up, &title, Align::Left)?;
-        let note = "Las mismas en todos los temas";
+        let (name, note, none) = match picker.list {
+            List::Apps => (
+                "Aplicaciones del dock",
+                "Las mismas en todos los temas",
+                "No se han encontrado aplicaciones",
+            ),
+            List::Widgets => (
+                "Widgets del escritorio",
+                "Cada tema tiene los suyos",
+                "Este tema no tiene widgets",
+            ),
+        };
+        pen.write(name, up, &title, Align::Left)?;
         let down = v2(x, middle.y + pen.px(12.0));
         pen.write(note, down, &style(13.0, 400, QUIET), Align::Left)?;
         pen.rect(pad, top - 1.0, size.x - 2.0 * pad, 1.0, veil(0x14))?;
@@ -712,7 +765,7 @@ impl Page<'_> {
             let text = if picker.loading {
                 "Buscando tus aplicaciones…"
             } else {
-                "No se han encontrado aplicaciones"
+                none
             };
             let middle = v2(size.x / 2.0, top + view / 2.0);
             pen.write(text, middle, &style(14.0, 400, QUIET), Align::Center)?;
@@ -740,7 +793,7 @@ impl Page<'_> {
             if y + high <= top || y >= top + view {
                 continue;
             }
-            let act = Act::App(i);
+            let act = Act::Row(i);
             let (at, size) = (v2(x, y + pen.px(2.0)), v2(wide, high - pen.px(4.0)));
             if self.lit(act) {
                 pen.round(at.x, at.y, size.x, size.y, pen.px(10.0), veil(0x12))?;
@@ -757,8 +810,16 @@ impl Page<'_> {
             let icon = pen.px(32.0);
             let corner = v2(x + inner, (middle - icon / 2.0).round());
             match &choice.icon {
-                Some(pixels) => pen.image(pixels, corner, icon)?,
-                None => pen.round(corner.x, corner.y, icon, icon, pen.px(8.0), veil(0x10))?,
+                Icon::App(pixels) => pen.image(pixels, corner, icon)?,
+                Icon::Pending => {
+                    pen.round(corner.x, corner.y, icon, icon, pen.px(8.0), veil(0x10))?
+                }
+                Icon::Widget(kind) => {
+                    pen.round(corner.x, corner.y, icon, icon, pen.px(8.0), veil(0x16))?;
+                    let middle = v2(corner.x + icon / 2.0, corner.y + icon / 2.0);
+                    let symbol = widget_symbol(*kind);
+                    pen.write(symbol, middle, &symbols(16.0, TEXT), Align::Center)?;
+                }
             }
             let side = pen.px(22.0);
             let tick = v2(x + wide - inner - side, (middle - side / 2.0).round());

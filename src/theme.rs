@@ -61,9 +61,12 @@ pub struct Theme {
     pub font: String,
     /// Los materiales del tema, con el nombre que quieras: «cristal», «papel»…
     pub materials: BTreeMap<String, Material>,
-    /// Sin esta parte se ve el `wallpaper`.
+    /// Sin esta parte se ve el `wallpaper`, quieto.
     #[serde(default)]
     pub background: Option<Background>,
+    /// The `wallpaper` file, when the theme lets it be seen. Filled in by `load`.
+    #[serde(skip)]
+    pub picture: Option<PathBuf>,
     /// Si se ven los iconos que el usuario tiene en su escritorio de Windows, por encima
     /// del fondo y por debajo de las piezas. El usuario puede cambiarlo en los ajustes.
     #[serde(default)]
@@ -310,9 +313,11 @@ impl Theme {
     pub fn load(path: &Path) -> Result<Self, ThemeError> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| ThemeError(vec![format!("no se pudo leer {}: {e}", path.display())]))?;
-        let theme = Self::parse(&text)?;
+        let mut theme = Self::parse(&text)?;
         // Un tema cuyo fondo falta no es válido, aunque el JSON esté bien.
-        theme.wallpaper_path(path.parent().unwrap_or(Path::new(".")))?;
+        let image = theme.wallpaper_path(path.parent().unwrap_or(Path::new(".")))?;
+        let plain = theme.background.as_ref().and_then(|b| b.color);
+        theme.picture = image.filter(|_| plain.is_none());
         Ok(theme)
     }
 
@@ -356,6 +361,26 @@ impl Theme {
             .expect("un tema validado tiene dock")
     }
 
+    /// Whether any piece shows or controls the music.
+    pub fn plays_music(&self) -> bool {
+        self.pieces.iter().any(|piece| match piece {
+            Piece::Dock(_) => false,
+            Piece::Bar(b) => [&b.left, &b.center, &b.right]
+                .into_iter()
+                .flatten()
+                .any(|item| text::mentions_music(&item.text)),
+            Piece::Card(c) => c.visible && c.is_musical(),
+        })
+    }
+
+    /// The cards, for the person to choose which ones are on.
+    pub fn widgets(&self) -> Vec<Widget> {
+        pieces::widgets(self.pieces.iter().filter_map(|p| match p {
+            Piece::Card(c) => Some(c),
+            _ => None,
+        }))
+    }
+
     pub fn material(&self, surface: &Surface) -> &Material {
         &self.materials[&surface.material]
     }
@@ -363,6 +388,14 @@ impl Theme {
     /// Reglas entre varios campos, que el esquema no puede expresar.
     fn check(&self) -> Vec<String> {
         let mut errors = Vec::new();
+        if let Some(b) = &self.background
+            && b.color.is_none()
+            && self.wallpaper.is_none()
+        {
+            errors.push(
+                "background.color: falta; solo sobra si hay una imagen en `wallpaper`".into(),
+            );
+        }
         let docks = self
             .pieces
             .iter()
@@ -374,6 +407,7 @@ impl Theme {
             ));
         }
         let mut edges: Vec<Side> = Vec::new();
+        let mut names: Vec<&str> = Vec::new();
         for (i, piece) in self.pieces.iter().enumerate() {
             let at = format!("pieces[{i}]");
             let edge = match piece {
@@ -398,11 +432,28 @@ impl Theme {
                     Some(b.edge.into())
                 }
                 Piece::Card(c) => {
+                    if let Some(name) = c.name.as_deref() {
+                        if names.contains(&name) {
+                            errors.push(format!("{at}.name: ya hay otra tarjeta «{name}»"));
+                        }
+                        names.push(name);
+                    }
                     if let Some(s) = &c.surface {
                         self.check_surface(s, c.width.min(c.height), &at, &mut errors);
                         self.check_raised(s, &at, &mut errors);
                     }
+                    let calendar = c.content.iter().any(|e| matches!(e, Element::Calendar(_)));
                     for (n, element) in c.content.iter().enumerate() {
+                        let here = format!("{at}.content[{n}]");
+                        match element {
+                            Element::Button(b) if b.action.months().is_some() && !calendar => {
+                                errors.push(format!(
+                                    "{here}.action: cambia el mes, y esta tarjeta no tiene ningún \"calendar\""
+                                ));
+                            }
+                            Element::Calendar(c) => check_calendar(c, &here, &mut errors),
+                            _ => {}
+                        }
                         if let Element::Text(t) = element
                             && let Some(why) = text::problem(&t.text)
                         {
@@ -412,6 +463,26 @@ impl Theme {
                             let at = format!("{at}.content[{n}]");
                             self.check_surface(&p.surface, p.width.min(p.height), &at, &mut errors);
                             self.check_flat(&p.surface, &at, &mut errors);
+                        }
+                        if let Element::Cover(art) = element
+                            && art.radius > art.size / 2.0
+                        {
+                            errors.push(format!(
+                                "{at}.content[{n}].radius: {} es más de la mitad de `size`; máximo {}",
+                                art.radius,
+                                art.size / 2.0
+                            ));
+                        }
+                        if let Element::Wave(w) = element
+                            && w.width / (w.bars as f32) < w.thickness
+                        {
+                            errors.push(format!(
+                                "{at}.content[{n}].bars: {} de grosor {} no caben en {}; máximo {}",
+                                w.bars,
+                                w.thickness,
+                                w.width,
+                                (w.width / w.thickness).floor()
+                            ));
                         }
                     }
                     None
@@ -457,6 +528,19 @@ impl Theme {
             }
         }
         errors
+    }
+}
+
+fn check_calendar(c: &Calendar, at: &str, errors: &mut Vec<String>) {
+    // The longest months take six weeks.
+    let rows = if c.weekdays.is_some() { 7.0 } else { 6.0 };
+    let room = (c.width / 7.0).min(c.height / rows).floor();
+    for (field, size) in [("today.size", c.today.size), ("style.size", c.style.size)] {
+        if size > room {
+            errors.push(format!(
+                "{at}.{field}: {size} pisa los días de alrededor en un mes de seis semanas; máximo {room}"
+            ));
+        }
     }
 }
 
@@ -641,6 +725,7 @@ mod tests {
 
     #[test]
     fn reports_every_problem_at_once() {
+        let added = format!("pieces[{}].type", Theme::builtin().unwrap().pieces.len());
         let e = problems(&[
             ("/sparkles", 9.into()),
             ("/pieces/0/hover/grow", 3.into()),
@@ -654,7 +739,7 @@ mod tests {
             ("pieces[0].hover.grow", "entre 0 y 1"),
             ("pieces[0].edge", "\"left\""),
             ("pieces[1].height", "un número"),
-            ("pieces[4].type", "\"card\""),
+            (&added, "\"card\""),
             ("background.layers[0].path[0]", "2 elementos"),
         ] {
             assert!(
@@ -725,6 +810,92 @@ mod tests {
     }
 
     #[test]
+    fn music_elements_have_to_fit() {
+        let wave = |bars: u32| {
+            serde_json::json!({
+                "type": "wave", "x": 0, "y": 20, "width": 100, "height": 30,
+                "bars": bars, "thickness": 4, "color": "#FFFFFFFF"
+            })
+        };
+        assert!(
+            with(&[("/pieces/2/content/-", wave(25))])
+                .unwrap()
+                .plays_music()
+        );
+        let e = problems(&[("/pieces/2/content/-", wave(26))]);
+        assert!(e[0].contains("máximo 25"), "{e:?}");
+        let cover = serde_json::json!({
+            "type": "cover", "x": 0, "y": 0, "size": 80, "radius": 41, "empty": "#FFFFFFFF"
+        });
+        let e = problems(&[("/pieces/2/content/-", cover)]);
+        assert!(e[0].contains("máximo 40"), "{e:?}");
+    }
+
+    #[test]
+    fn clocks_and_calendars_are_checked() {
+        let hand = serde_json::json!({
+            "type": "hand", "value": "hour", "x": 50, "y": 50, "length": 20,
+            "thickness": 3, "color": "#FFFFFFFF"
+        });
+        with(&[("/pieces/2/content/-", hand)]).unwrap();
+        let turn = serde_json::json!({
+            "type": "button", "action": "nextMonth", "x": 50, "y": 50, "size": 12,
+            "color": "#FFFFFFFF"
+        });
+        let month = |size: f32| {
+            serde_json::json!({
+                "type": "calendar", "x": 0, "y": 0, "width": 210, "height": 180,
+                "style": { "size": 12, "color": "#FFFFFFFF" },
+                "today": { "size": size, "color": "#FFFFFFFF" }
+            })
+        };
+        let e = problems(&[("/pieces/2/content/-", turn.clone())]);
+        assert!(e[0].contains("calendar"), "{e:?}");
+        let turn = ("/pieces/2/content/-", turn);
+        let theme = with(&[turn.clone(), ("/pieces/2/content/-", month(30.0))]).unwrap();
+        // Moving the month is not about the music.
+        assert!(matches!(&theme.pieces[2], Piece::Card(c) if c.kind() == Kind::Calendar));
+        let e = problems(&[turn, ("/pieces/2/content/-", month(31.0))]);
+        assert!(e[0].contains("máximo 30"), "{e:?}");
+    }
+
+    #[test]
+    fn every_widget_has_its_own_name() {
+        let names =
+            |t: &Theme| -> Vec<String> { t.widgets().into_iter().map(|w| w.name).collect() };
+        let card = |name: Option<&str>, text: &str| {
+            let style = serde_json::json!({ "size": 12, "color": "#FFFFFFFF" });
+            let content = serde_json::json!([
+                { "type": "text", "text": text, "x": 0, "y": 20, "style": style }
+            ]);
+            let mut card = serde_json::json!({
+                "type": "card", "anchor": "left", "x": 0, "y": 0, "width": 90, "height": 40,
+                "content": content
+            });
+            if let Some(name) = name {
+                card["name"] = name.into();
+            }
+            ("/pieces/-", card)
+        };
+        let own = names(&Theme::builtin().unwrap());
+        let theme = with(&[
+            card(None, "{hour}"),
+            card(None, "{greeting}"),
+            card(None, "Hola"),
+            card(None, "Adiós"),
+            card(Some("Tarjeta 2"), "Otra"),
+        ])
+        .unwrap();
+        assert!(own.iter().any(|n| n == "Reloj"));
+        assert_eq!(
+            names(&theme)[own.len()..],
+            ["Reloj 2", "Saludo", "Tarjeta", "Tarjeta 3", "Tarjeta 2"]
+        );
+        let e = problems(&[card(Some("Reloj"), "{time}")]);
+        assert!(e[0].contains("«Reloj»"), "{e:?}");
+    }
+
+    #[test]
     fn contrast_matches_wcag() {
         let (black, white) = (Rgb::new(0, 0, 0), Rgb::new(255, 255, 255));
         assert!((black.contrast(white) - 21.0).abs() < 0.01);
@@ -762,6 +933,30 @@ mod tests {
                 "{bad} debería rechazarse"
             );
         }
+    }
+
+    #[test]
+    fn the_image_shows_only_without_a_plain_color() {
+        let dir = std::env::temp_dir().join(format!("slopuify-picture-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("w.png"), "x").unwrap();
+        let mut value: Value = serde_json::from_str(DEFAULT_THEME).unwrap();
+        value["wallpaper"] = "w.png".into();
+        let load = |value: &Value| {
+            let file = dir.join("theme.json");
+            std::fs::write(&file, value.to_string()).unwrap();
+            Theme::load(&file)
+        };
+        let covered = load(&value).unwrap().picture;
+        value["background"].as_object_mut().unwrap().remove("color");
+        let seen = load(&value).unwrap().picture;
+        value.as_object_mut().unwrap().remove("wallpaper");
+        let neither = load(&value).unwrap_err().to_string();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(covered, None);
+        assert_eq!(seen, Some(dir.join("w.png")));
+        assert!(neither.contains("background.color"), "{neither}");
     }
 
     /// Si falla: `cargo run --bin slop -- schema themes/theme.schema.json`

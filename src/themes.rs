@@ -230,7 +230,8 @@ pub fn describe(theme: &Theme) -> String {
         } else {
             format!("con {}", layers.join(" y "))
         };
-        colors.push(format!("fondo {} {with}", String::from(b.color)));
+        let base = b.color.map_or("con imagen".into(), String::from);
+        colors.push(format!("fondo {base} {with}"));
     } else if theme.wallpaper.is_some() {
         colors.push("una imagen de fondo".into());
     }

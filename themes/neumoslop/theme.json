@@ -79,8 +79,9 @@
     },
     {
       "type": "card",
+      "name": "Reloj",
       "anchor": "center",
-      "x": -260,
+      "x": -410,
       "y": 0,
       "width": 400,
       "height": 400,
@@ -97,8 +98,9 @@
     },
     {
       "type": "card",
+      "name": "Fecha",
       "anchor": "center",
-      "x": 185,
+      "x": 5,
       "y": -156,
       "width": 370,
       "height": 88,
@@ -112,8 +114,9 @@
     },
     {
       "type": "card",
+      "name": "Sistema",
       "anchor": "center",
-      "x": 185,
+      "x": 5,
       "y": 64,
       "width": 370,
       "height": 272,
@@ -133,6 +136,56 @@
         { "type": "text", "text": "{mood}", "x": 185, "y": 229, "align": "center", "style": { "size": 15, "weight": 500, "color": "#5C616AFF" } }
       ],
       "enter": { "from": "bottom", "distance": 60, "delay": 450 }
+    },
+    {
+      "type": "card",
+      "name": "Música",
+      "when": "music",
+      "anchor": "center",
+      "x": -45,
+      "y": 290,
+      "width": 830,
+      "height": 120,
+      "surface": { "material": "raised", "radius": 48 },
+      "movable": true,
+      "content": [
+        { "type": "panel", "x": 24, "y": 18, "width": 84, "height": 84, "surface": { "material": "groove", "radius": 28 } },
+        { "type": "cover", "x": 30, "y": 24, "size": 72, "radius": 22, "empty": "#D6D6D6FF" },
+        { "type": "text", "text": "{title}", "x": 128, "y": 48, "maxWidth": 200, "style": { "size": 18, "weight": 600, "color": "#3C424BFF" } },
+        { "type": "text", "text": "{artist}", "x": 128, "y": 73, "maxWidth": 200, "style": { "size": 14, "weight": 500, "color": "#5C616AFF" } },
+        { "type": "wave", "shape": "columns", "x": 354, "y": 45, "width": 246, "height": 38, "bars": 31, "thickness": 4, "round": true, "color": "#2F62E8FF" },
+        { "type": "panel", "x": 348, "y": 74, "width": 258, "height": 18, "surface": { "material": "groove", "radius": 9 } },
+        { "type": "line", "value": "song", "x": 353, "y": 83, "width": 248, "thickness": 8, "round": true, "color": "#2F62E8FF", "track": "#00000000" },
+        { "type": "panel", "x": 634, "y": 38, "width": 44, "height": 44, "surface": { "material": "button", "radius": 22 } },
+        { "type": "button", "action": "previous", "x": 656, "y": 60, "size": 15, "color": "#5C616AFF", "hover": "#2F62E8FF", "area": 44 },
+        { "type": "panel", "x": 692, "y": 32, "width": 56, "height": 56, "surface": { "material": "button", "radius": 28 } },
+        { "type": "button", "action": "playPause", "x": 720, "y": 60, "size": 20, "color": "#2F62E8FF", "area": 56 },
+        { "type": "panel", "x": 762, "y": 38, "width": 44, "height": 44, "surface": { "material": "button", "radius": 22 } },
+        { "type": "button", "action": "next", "x": 784, "y": 60, "size": 15, "color": "#5C616AFF", "hover": "#2F62E8FF", "area": 44 }
+      ],
+      "enter": { "from": "bottom", "distance": 60, "delay": 550 }
+    },
+    {
+      "type": "card",
+      "name": "Calendario",
+      "anchor": "center",
+      "x": 370,
+      "y": 0,
+      "width": 300,
+      "height": 400,
+      "surface": { "material": "raised", "radius": 48 },
+      "movable": true,
+      "content": [
+        { "type": "text", "text": "{Month}", "x": 32, "y": 42, "style": { "size": 20, "weight": 600, "color": "#3C424BFF" } },
+        { "type": "text", "text": "{year}", "x": 32, "y": 65, "style": { "size": 14, "weight": 500, "color": "#5C616AFF" } },
+        { "type": "panel", "x": 184, "y": 34, "width": 38, "height": 38, "surface": { "material": "button", "radius": 19 } },
+        { "type": "button", "action": "previousMonth", "x": 203, "y": 53, "size": 13, "color": "#5C616AFF", "hover": "#2F62E8FF", "area": 38 },
+        { "type": "panel", "x": 232, "y": 34, "width": 38, "height": 38, "surface": { "material": "button", "radius": 19 } },
+        { "type": "button", "action": "nextMonth", "x": 251, "y": 53, "size": 13, "color": "#5C616AFF", "hover": "#2F62E8FF", "area": 38 },
+        { "type": "panel", "x": 20, "y": 92, "width": 260, "height": 286, "surface": { "material": "well", "radius": 32 } },
+        { "type": "calendar", "x": 28, "y": 100, "width": 244, "height": 270, "style": { "size": 14, "weight": 600, "color": "#3C424BFF" }, "weekdays": { "size": 12, "weight": 600, "color": "#5C616AFF" }, "weekend": "#2F62E8FF", "outside": "#3C424B58", "today": { "size": 30, "color": "#2F62E8FF", "text": "#FFFFFFFF" } }
+      ],
+      "enter": { "from": "bottom", "distance": 60, "delay": 500 }
     }
   ]
 }

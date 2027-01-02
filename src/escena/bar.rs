@@ -1,6 +1,6 @@
 //! Barra de textos a lo ancho de la pantalla.
 
-use slopuify::theme::{Align, Bar as Spec, BarEdge, BarItem, Opens, Side, Theme};
+use slopuify::theme::{Align, Bar as Spec, BarEdge, BarItem, Opens, Side, Theme, text};
 use windows::{
     UI::Composition::Desktop::DesktopWindowTarget,
     Win32::Foundation::{HWND, RECT},
@@ -149,7 +149,15 @@ fn groups(spec: &Spec) -> [&Vec<BarItem>; 3] {
 /// Los textos de la barra ahora mismo.
 pub fn words(spec: &Spec, facts: &Facts) -> Vec<String> {
     let items = groups(spec).into_iter().flatten();
-    items.map(|i| facts.fill(&i.text)).collect()
+    items
+        .map(|i| {
+            // Without music, a text about it leaves no trace, not even its symbols.
+            if facts.song().is_none() && text::mentions_music(&i.text) {
+                return String::new();
+            }
+            facts.fill(&i.text)
+        })
+        .collect()
 }
 
 /// Escribe la barra y devuelve de dónde a dónde va cada texto que se puede pulsar.

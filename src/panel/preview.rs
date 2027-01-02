@@ -8,15 +8,8 @@ use slopuify::theme::{
 };
 use windows::{
     UI::Composition::Compositor,
-    Win32::{
-        Foundation::{GENERIC_READ, RECT},
-        Graphics::Imaging::*,
-        System::{
-            Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
-            Ole::OleInitialize,
-        },
-    },
-    core::{HSTRING, Result},
+    Win32::{Foundation::RECT, Graphics::Imaging::IWICBitmap, System::Ole::OleInitialize},
+    core::Result,
 };
 use windows_numerics::Vector2;
 
@@ -26,6 +19,7 @@ use crate::escena::{
     dock::{self, Axis},
     facts::Facts,
     scene::beside,
+    sound,
     ui::*,
 };
 
@@ -33,7 +27,10 @@ use crate::escena::{
 /// texto todavía se distingue.
 pub const DESKTOP: f32 = 1500.0;
 /// Un fondo más grande que esto no se aprecia en la miniatura.
-const PHOTO_MAX: u32 = 1400;
+pub const PHOTO: Vector2 = Vector2 {
+    x: 1400.0,
+    y: 800.0,
+};
 
 /// Lo que no sale del tema: las apps del usuario y los datos del momento.
 pub struct Props {
@@ -83,27 +80,33 @@ pub fn theme(
     props: &Props,
 ) -> Result<()> {
     let screen = frame.desktop();
-    match (&theme.background, photo) {
-        (Some(b), _) => {
-            pen.rect(0.0, 0.0, frame.size.x, frame.size.y, opaque(b.color))?;
-            frame.draw(pen, &theme.font, |pen| background(pen, screen, b))?;
-        }
+    match (theme.background.as_ref().and_then(|b| b.color), photo) {
+        (Some(color), _) => pen.rect(0.0, 0.0, frame.size.x, frame.size.y, opaque(color))?,
         (None, Some(photo)) => pen.photo(photo, v2(0.0, 0.0), frame.size)?,
         (None, None) => {}
+    }
+    if let Some(b) = &theme.background {
+        frame.draw(pen, &theme.font, |pen| background(pen, screen, b))?;
     }
     frame.draw(pen, &theme.font, |pen| {
         if theme.desktop_icons {
             desktop(pen, beside(screen, theme.dock(), 1.0), props)?;
         }
         for piece in &theme.pieces {
-            if let Piece::Card(c) = piece {
+            if let Piece::Card(c) = piece
+                && c.visible
+            {
                 let (x, y) = card::corner(1.0, screen, c);
                 if let Some(s) = &c.surface {
                     let size = v2(c.width, c.height);
                     pen.surface(v2(x, y), size, s, theme.material(s), None)?;
                 }
                 pen.zoomed(v2(x, y), 1.0, &theme.font, |pen| {
-                    card::paint(pen, theme, c, &props.facts)
+                    let still = card::Look {
+                        wave: Some(&sound::sample()),
+                        ..Default::default()
+                    };
+                    card::paint(pen, theme, c, &props.facts, still)
                 })?;
             }
         }
@@ -394,10 +397,14 @@ pub fn save(file: &Path, image: &Path, (w, h): (u32, u32)) -> std::result::Resul
     let _queue = start_thread().map_err(why)?;
     // SAFETY: una vez, en este hilo; se cierra con el proceso.
     unsafe { OleInitialize(None) }.map_err(why)?;
-    let photo_file = spec
-        .wallpaper_path(file.parent().unwrap_or(Path::new(".")))
-        .map_err(|e| e.to_string())?
-        .filter(|_| spec.background.is_none());
+    let size = v2(w as f32, h as f32);
+    let picture = spec.picture.as_ref().map(|f| photo(f, size));
+    let picture = picture.transpose().map_err(|e| {
+        let why = e.message();
+        format!(
+            "no se pudo abrir la imagen de `wallpaper`; ¿es de verdad un JPG, PNG o BMP?: {why}"
+        )
+    })?;
     let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     let sample: Vec<App> = [
         "explorer.exe",
@@ -422,7 +429,6 @@ pub fn save(file: &Path, image: &Path, (w, h): (u32, u32)) -> std::result::Resul
         bin: App::own(Own::Bin),
         facts,
     };
-    let size = v2(w as f32, h as f32);
     let frame = Frame {
         size,
         top: 0.0,
@@ -430,47 +436,10 @@ pub fn save(file: &Path, image: &Path, (w, h): (u32, u32)) -> std::result::Resul
         wide: size.x,
     };
     let draw = || {
-        let photo = photo_file.map(|f| photo(&f)).transpose()?;
         let ui = Ui::new(Compositor::new()?, 1.0)?;
         ui.save(size, image, |pen| {
-            theme(pen, frame, &spec, photo.as_ref(), &props)
+            theme(pen, frame, &spec, picture.as_ref(), &props)
         })
     };
     draw().map_err(why)
-}
-
-/// Abre una imagen y la deja en memoria, encogida si hace falta.
-pub fn photo(file: &Path) -> Result<IWICBitmap> {
-    // SAFETY: llamadas estándar de WIC; los punteros de salida son locales.
-    unsafe {
-        let wic: IWICImagingFactory =
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-        let decoder = wic.CreateDecoderFromFilename(
-            &HSTRING::from(file),
-            None,
-            GENERIC_READ,
-            WICDecodeMetadataCacheOnDemand,
-        )?;
-        let frame = decoder.GetFrame(0)?;
-        let (mut w, mut h) = (0, 0);
-        frame.GetSize(&mut w, &mut h)?;
-        let shrink = (PHOTO_MAX as f32 / w.max(h).max(1) as f32).min(1.0);
-        let scaler = wic.CreateBitmapScaler()?;
-        scaler.Initialize(
-            &frame,
-            ((w as f32 * shrink) as u32).max(1),
-            ((h as f32 * shrink) as u32).max(1),
-            WICBitmapInterpolationModeFant,
-        )?;
-        let converter = wic.CreateFormatConverter()?;
-        converter.Initialize(
-            &scaler,
-            &GUID_WICPixelFormat32bppPBGRA,
-            WICBitmapDitherTypeNone,
-            None,
-            0.0,
-            WICBitmapPaletteTypeCustom,
-        )?;
-        wic.CreateBitmapFromSource(&converter, WICBitmapCacheOnLoad)
-    }
 }

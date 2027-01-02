@@ -1,15 +1,20 @@
 //! Los datos vivos que un tema puede enseñar: hora, uso del equipo, app activa.
 
-use slopuify::theme::{Gauge, text};
+use std::time::{Duration, Instant};
+
+use slopuify::{
+    theme::{Gauge, text},
+    time::Moment,
+};
 use windows::Win32::{
     Foundation::FILETIME,
     System::{
-        SystemInformation::{GetLocalTime, GlobalMemoryStatusEx, MEMORYSTATUSEX},
+        SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
         Threading::GetSystemTimes,
     },
 };
 
-use super::apps;
+use super::{apps, media::Song};
 
 const DAYS: [&str; 7] = [
     "domingo",
@@ -36,30 +41,27 @@ const MONTHS: [&str; 12] = [
 ];
 /// Un título más largo se corta.
 const TITLE_MAX: usize = 70;
+/// Players close and open their session between songs: until then it only counts as a pause.
+const GONE: Duration = Duration::from_secs(3);
 
 /// Una lectura de todo. Las piezas solo se repintan si cambia algo de lo que enseñan.
 #[derive(Default)]
 pub struct Facts {
     load: Load,
-    pub hour: u16,
-    pub minute: u16,
-    pub second: u16,
-    date: String,
+    pub now: Moment,
     app: String,
+    song: Option<Song>,
+    /// Since when nobody plays `song`.
+    gone: Option<Instant>,
 }
 
 impl Facts {
     pub fn update(&mut self) {
         self.load.update();
-        // SAFETY: sin parámetros.
-        let t = unsafe { GetLocalTime() };
-        (self.hour, self.minute, self.second) = (t.wHour, t.wMinute, t.wSecond);
-        self.date = format!(
-            "{}, {} de {}",
-            DAYS[t.wDayOfWeek as usize],
-            t.wDay,
-            MONTHS[t.wMonth as usize - 1]
-        );
+        if self.gone.is_some_and(|since| since.elapsed() > GONE) {
+            (self.song, self.gone) = (None, None);
+        }
+        self.now = Moment::local();
         self.update_app();
     }
 
@@ -75,27 +77,65 @@ impl Facts {
         }
     }
 
+    pub fn song(&self) -> Option<&Song> {
+        self.song.as_ref()
+    }
+
+    pub fn set_song(&mut self, song: Option<Song>) {
+        match (song, &mut self.song) {
+            (Some(new), _) => (self.song, self.gone) = (Some(new), None),
+            (None, Some(old)) => {
+                old.position = old.elapsed();
+                old.playing = false;
+                self.gone.get_or_insert_with(Instant::now);
+            }
+            (None, None) => {}
+        }
+    }
+
     /// Para las miniaturas: lo del momento, pero sin enseñar qué hay abierto.
     pub fn update_sample(&mut self) {
         self.update();
+        self.song.get_or_insert_with(Song::sample);
         self.app = "Explorador de archivos".into();
     }
 
     pub fn fill(&self, template: &str) -> String {
-        text::fill(template, |name| self.get(name).unwrap_or_default())
+        self.fill_at(template, 0)
     }
 
-    fn get(&self, name: &str) -> Option<String> {
+    /// With the month and the year that many months from today.
+    pub fn fill_at(&self, template: &str, months: i32) -> String {
+        text::fill(template, |name| self.get(name, months).unwrap_or_default())
+    }
+
+    fn get(&self, name: &str, months: i32) -> Option<String> {
+        let now = self.now;
+        let weekday = DAYS[now.weekday as usize];
+        let (year, month) = now.month_at(months);
         let percent = |v: f32| format!("{:.0}", v * 100.0);
+        let music = |f: fn(&Song) -> String| self.song.as_ref().map(f).unwrap_or_default();
         Some(match name {
-            "time" => format!("{:02}:{:02}", self.hour, self.minute),
-            "hour" => format!("{:02}", self.hour),
-            "minute" => format!("{:02}", self.minute),
-            "date" => self.date.clone(),
+            "time" => format!("{:02}:{:02}", now.hour, now.minute),
+            "hour" => format!("{:02}", now.hour),
+            "minute" => format!("{:02}", now.minute),
+            "date" => {
+                let month = MONTHS[now.month as usize - 1];
+                format!("{weekday}, {} de {month}", now.day)
+            }
+            "weekday" => weekday.into(),
+            "day" => now.day.to_string(),
+            "month" => MONTHS[month as usize - 1].into(),
+            "year" => year.to_string(),
             "cpu" => percent(self.load.cpu),
             "ram" => percent(self.load.ram),
             "app" => self.app.clone(),
-            "greeting" => match self.hour {
+            "title" => music(|s| s.title.clone()),
+            "artist" => music(|s| s.artist.clone()),
+            "album" => music(|s| s.album.clone()),
+            "elapsed" => music(|s| clock(s.elapsed())),
+            "length" => music(|s| clock(s.length)),
+            "greeting" => match now.hour {
                 6..14 => "Buenos días",
                 14..21 => "Buenas tardes",
                 _ => "Buenas noches",
@@ -116,8 +156,20 @@ impl Facts {
         match gauge {
             Gauge::Cpu => self.load.cpu,
             Gauge::Ram => self.load.ram,
-            Gauge::Day => (self.hour as f32 * 60.0 + self.minute as f32) / 1440.0,
+            Gauge::Day => (self.now.hour * 60 + self.now.minute) as f32 / 1440.0,
+            Gauge::Song => self.song.as_ref().map_or(0.0, Song::progress),
         }
+    }
+}
+
+/// `3:07`, or `1:02:33`.
+fn clock(seconds: f64) -> String {
+    let s = seconds as u64;
+    let (hours, minutes, s) = (s / 3600, s / 60 % 60, s % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{s:02}")
+    } else {
+        format!("{minutes}:{s:02}")
     }
 }
 
@@ -165,7 +217,36 @@ mod tests {
     #[test]
     fn every_placeholder_has_a_value() {
         for name in text::PLACEHOLDERS {
-            assert!(Facts::default().get(name).is_some(), "falta {name}");
+            let value = Facts::default().get(name, 0);
+            assert!(value.is_some(), "falta {name}");
         }
+    }
+
+    #[test]
+    fn the_month_follows_the_calendar() {
+        let facts = Facts {
+            now: Moment {
+                year: 2026,
+                month: 12,
+                day: 31,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(facts.fill_at("{Month} {year}", 1), "Enero 2027");
+        assert_eq!(facts.fill("{day} {month} {year}"), "31 diciembre 2026");
+    }
+
+    #[test]
+    fn a_song_that_goes_away_stays_a_moment() {
+        let mut facts = Facts::default();
+        facts.set_song(Some(Song::sample()));
+        assert_eq!(facts.fill("{elapsed} de {length}"), "1:34 de 3:42");
+        facts.set_song(None);
+        assert!(facts.song().is_some_and(|s| !s.playing));
+        facts.gone = Instant::now().checked_sub(GONE + Duration::from_millis(1));
+        facts.update();
+        assert!(facts.song().is_none());
+        assert_eq!(clock(3753.0), "1:02:33");
     }
 }

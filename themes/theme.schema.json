@@ -1,5 +1,27 @@
 {
   "$defs": {
+    "Action": {
+      "oneOf": [
+        {
+          "enum": [
+            "next",
+            "previous",
+            "nextMonth"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "playPause",
+          "description": "Pone o pausa la música; el símbolo cambia solo.",
+          "type": "string"
+        },
+        {
+          "const": "previousMonth",
+          "description": "Los meses del calendario de la tarjeta. Vuelve solo al de hoy al rato de dejarlo.",
+          "type": "string"
+        }
+      ]
+    },
     "Align": {
       "enum": [
         "left",
@@ -24,10 +46,19 @@
     },
     "Background": {
       "additionalProperties": false,
-      "description": "Fondo vivo, delante del `wallpaper`. Se para con una ventana maximizada delante.\n\nLas posiciones son fracciones de la pantalla, de 0 a 1 desde la esquina superior\nizquierda; los tamaños, fracciones de su altura.",
+      "description": "Fondo vivo: un color liso o el `wallpaper`, con capas encima que pueden moverse. Se para\ncon una ventana maximizada delante.\n\nLas posiciones son fracciones de la pantalla, de 0 a 1 desde la esquina superior\nizquierda; los tamaños, fracciones de su altura.",
       "properties": {
         "color": {
-          "$ref": "#/$defs/Rgb"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rgb"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Color liso que lo cubre todo, también el `wallpaper`. Sin él, las capas van sobre la\nimagen del `wallpaper`."
         },
         "fade": {
           "default": 500,
@@ -46,9 +77,6 @@
           "type": "array"
         }
       },
-      "required": [
-        "color"
-      ],
       "type": "object"
     },
     "BarEdge": {
@@ -178,11 +206,22 @@
               "$ref": "#/$defs/Align",
               "description": "Qué parte del texto queda en `x`."
             },
+            "maxWidth": {
+              "default": null,
+              "description": "Ancho máximo: lo que no cabe acaba en «…». Imprescindible con {title}, {artist},\n{album} y {app}, que pueden ser muy largos.",
+              "format": "float",
+              "maximum": 2000,
+              "minimum": 20,
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "style": {
               "$ref": "#/$defs/TextStyle"
             },
             "text": {
-              "description": "Una línea de texto. Entre llaves, datos vivos: {time} 09:05, {hour}, {minute},\n{date} «lunes, 28 de diciembre», {greeting} «Buenos días», {cpu} y {ram} de 0 a\n100, {mood} «El equipo está tranquilo», {app} título de la ventana activa.",
+              "description": "Una línea de texto. Entre llaves, datos vivos: {time} 09:05, {hour}, {minute},\n{date} «lunes, 28 de diciembre», {weekday}, {day}, {month} «diciembre» y {year} (los\ndel mes que enseñe el calendario de la tarjeta), {greeting} «Buenos días», {cpu} y {ram} de 0 a\n100, {mood} «El equipo está tranquilo», {app} título de la ventana activa. De la\nmúsica: {title}, {artist}, {album}, {elapsed} 1:07 y {length} 3:42. Con la inicial en\nmayúscula, {Month}, el dato también la lleva: «Diciembre».",
               "maxLength": 200,
               "minLength": 1,
               "type": "string"
@@ -389,6 +428,495 @@
             "surface"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "La portada de lo que suena, cuadrada.",
+          "properties": {
+            "empty": {
+              "$ref": "#/$defs/Rgba",
+              "description": "Color del hueco si no hay portada; encima lleva una nota musical."
+            },
+            "print": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Print"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Impresa en una tinta, como un grabado. Sin esto, a todo color."
+            },
+            "radius": {
+              "default": 0.0,
+              "description": "Radio de las esquinas. La mitad de `size` es un círculo.",
+              "format": "float",
+              "maximum": 400,
+              "minimum": 0,
+              "type": "number"
+            },
+            "size": {
+              "format": "float",
+              "maximum": 800,
+              "minimum": 16,
+              "type": "number"
+            },
+            "type": {
+              "const": "cover",
+              "type": "string"
+            },
+            "x": {
+              "description": "Esquina superior izquierda.",
+              "format": "float",
+              "maximum": 2000,
+              "minimum": 0,
+              "type": "number"
+            },
+            "y": {
+              "format": "float",
+              "maximum": 1400,
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "x",
+            "y",
+            "size",
+            "empty"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Una onda que se mueve con el sonido real del equipo. En silencio queda en reposo. Va\nsiempre por encima del resto de la tarjeta.",
+          "properties": {
+            "bars": {
+              "description": "Cuántas barras, o cuántas crestas tiene la línea. Tienen que caber: el ancho\nrepartido entre ellas no puede ser menor que `thickness`.",
+              "format": "uint32",
+              "maximum": 64,
+              "minimum": 3,
+              "type": "integer"
+            },
+            "color": {
+              "$ref": "#/$defs/Rgba"
+            },
+            "height": {
+              "description": "Lo que mide con el sonido más fuerte.",
+              "format": "float",
+              "maximum": 800,
+              "minimum": 6,
+              "type": "number"
+            },
+            "round": {
+              "default": false,
+              "description": "Extremos redondos. En reposo, cada barra es un punto.",
+              "type": "boolean"
+            },
+            "shape": {
+              "$ref": "#/$defs/WaveShape"
+            },
+            "thickness": {
+              "description": "Grosor de cada barra o de la línea.",
+              "format": "float",
+              "maximum": 40,
+              "minimum": 1,
+              "type": "number"
+            },
+            "type": {
+              "const": "wave",
+              "type": "string"
+            },
+            "width": {
+              "format": "float",
+              "maximum": 2000,
+              "minimum": 10,
+              "type": "number"
+            },
+            "x": {
+              "description": "Borde izquierdo.",
+              "format": "float",
+              "maximum": 2000,
+              "minimum": 0,
+              "type": "number"
+            },
+            "y": {
+              "description": "Centro vertical.",
+              "format": "float",
+              "maximum": 1400,
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "x",
+            "y",
+            "width",
+            "height",
+            "bars",
+            "thickness",
+            "color"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Un símbolo que se puede pulsar. Para darle una placa, pon un «panel» debajo.",
+          "properties": {
+            "action": {
+              "$ref": "#/$defs/Action"
+            },
+            "area": {
+              "default": null,
+              "description": "Lado de la zona que se puede pulsar, centrada en el símbolo. Por defecto, `size`\nmás 16. Las zonas de dos botones no deben pisarse.",
+              "format": "float",
+              "maximum": 400,
+              "minimum": 16,
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "color": {
+              "$ref": "#/$defs/Rgba"
+            },
+            "hover": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rgba"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Color con el ratón encima. Por defecto, el mismo; siempre crece un poco."
+            },
+            "size": {
+              "description": "Alto del símbolo.",
+              "format": "float",
+              "maximum": 200,
+              "minimum": 8,
+              "type": "number"
+            },
+            "type": {
+              "const": "button",
+              "type": "string"
+            },
+            "x": {
+              "description": "Centro.",
+              "format": "float",
+              "maximum": 2000,
+              "minimum": 0,
+              "type": "number"
+            },
+            "y": {
+              "format": "float",
+              "maximum": 1400,
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "action",
+            "x",
+            "y",
+            "size",
+            "color"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Los días de un mes, en semanas. Empiezan por el día que la persona tenga en Windows. El\nnombre del mes va aparte, en un texto con {Month} y {year}.",
+          "properties": {
+            "height": {
+              "description": "Se reparte entre las semanas, que son cinco o seis, y la fila de `weekdays`.",
+              "format": "float",
+              "maximum": 1400,
+              "minimum": 80,
+              "type": "number"
+            },
+            "outside": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rgba"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Color de los días del mes anterior y del siguiente. Sin esto, su hueco queda vacío."
+            },
+            "style": {
+              "$ref": "#/$defs/TextStyle"
+            },
+            "today": {
+              "$ref": "#/$defs/Today"
+            },
+            "type": {
+              "const": "calendar",
+              "type": "string"
+            },
+            "weekdays": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TextStyle"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Las iniciales de los días, encima. Sin esto, no salen."
+            },
+            "weekend": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rgba"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Color de sábados y domingos. Por defecto, el de los demás."
+            },
+            "width": {
+              "description": "Se reparte entre los siete días.",
+              "format": "float",
+              "maximum": 2000,
+              "minimum": 100,
+              "type": "number"
+            },
+            "x": {
+              "description": "Esquina superior izquierda.",
+              "format": "float",
+              "maximum": 2000,
+              "minimum": 0,
+              "type": "number"
+            },
+            "y": {
+              "format": "float",
+              "maximum": 1400,
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "x",
+            "y",
+            "width",
+            "height",
+            "style",
+            "today"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Una aguja de reloj. La esfera se dibuja aparte, con «panel», «ticks» y «numerals».",
+          "properties": {
+            "cap": {
+              "default": 0.0,
+              "description": "Radio de un círculo en el centro, del mismo color.",
+              "format": "float",
+              "maximum": 100,
+              "minimum": 0,
+              "type": "number"
+            },
+            "color": {
+              "$ref": "#/$defs/Rgba"
+            },
+            "length": {
+              "description": "Del centro a la punta.",
+              "format": "float",
+              "maximum": 700,
+              "minimum": 4,
+              "type": "number"
+            },
+            "round": {
+              "default": false,
+              "description": "Extremos redondos.",
+              "type": "boolean"
+            },
+            "tail": {
+              "default": 0.0,
+              "description": "Lo que asoma por el otro lado.",
+              "format": "float",
+              "maximum": 200,
+              "minimum": 0,
+              "type": "number"
+            },
+            "thickness": {
+              "description": "Grosor en el centro.",
+              "format": "float",
+              "maximum": 60,
+              "minimum": 0.5,
+              "type": "number"
+            },
+            "tip": {
+              "default": null,
+              "description": "Grosor en la punta. Por defecto, `thickness`; con menos, se afila.",
+              "format": "float",
+              "maximum": 60,
+              "minimum": 0,
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "hand",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/HandValue"
+            },
+            "x": {
+              "description": "Centro de la esfera.",
+              "format": "float",
+              "maximum": 2000,
+              "minimum": 0,
+              "type": "number"
+            },
+            "y": {
+              "format": "float",
+              "maximum": 1400,
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "value",
+            "x",
+            "y",
+            "length",
+            "thickness",
+            "color"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Marcas repartidas alrededor de una esfera. Con 60 y otras 12 más largas encima, los\nminutos y las horas.",
+          "properties": {
+            "color": {
+              "$ref": "#/$defs/Rgba"
+            },
+            "count": {
+              "format": "uint32",
+              "maximum": 120,
+              "minimum": 2,
+              "type": "integer"
+            },
+            "length": {
+              "description": "Hacia dentro. Igual que `thickness` y con `round`, son puntos.",
+              "format": "float",
+              "maximum": 300,
+              "minimum": 0.5,
+              "type": "number"
+            },
+            "radius": {
+              "description": "Del centro al extremo de fuera.",
+              "format": "float",
+              "maximum": 700,
+              "minimum": 6,
+              "type": "number"
+            },
+            "round": {
+              "default": false,
+              "type": "boolean"
+            },
+            "thickness": {
+              "format": "float",
+              "maximum": 60,
+              "minimum": 0.5,
+              "type": "number"
+            },
+            "type": {
+              "const": "ticks",
+              "type": "string"
+            },
+            "x": {
+              "description": "Centro de la esfera.",
+              "format": "float",
+              "maximum": 2000,
+              "minimum": 0,
+              "type": "number"
+            },
+            "y": {
+              "format": "float",
+              "maximum": 1400,
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "x",
+            "y",
+            "radius",
+            "count",
+            "length",
+            "thickness",
+            "color"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Los números de una esfera, del 1 al 12.",
+          "properties": {
+            "quarters": {
+              "default": false,
+              "description": "Solo 12, 3, 6 y 9.",
+              "type": "boolean"
+            },
+            "radius": {
+              "description": "Del centro de la esfera al de cada número.",
+              "format": "float",
+              "maximum": 700,
+              "minimum": 6,
+              "type": "number"
+            },
+            "roman": {
+              "default": false,
+              "description": "En números romanos.",
+              "type": "boolean"
+            },
+            "style": {
+              "$ref": "#/$defs/TextStyle"
+            },
+            "type": {
+              "const": "numerals",
+              "type": "string"
+            },
+            "x": {
+              "description": "Centro de la esfera.",
+              "format": "float",
+              "maximum": 2000,
+              "minimum": 0,
+              "type": "number"
+            },
+            "y": {
+              "format": "float",
+              "maximum": 1400,
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "x",
+            "y",
+            "radius",
+            "style"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -440,6 +968,11 @@
           "const": "day",
           "description": "La parte del día que ha pasado.",
           "type": "string"
+        },
+        {
+          "const": "song",
+          "description": "La parte de la canción que ha sonado. En una «line», pulsarla salta a ese punto.",
+          "type": "string"
         }
       ]
     },
@@ -459,6 +992,14 @@
         "bottom"
       ],
       "type": "object"
+    },
+    "HandValue": {
+      "enum": [
+        "hour",
+        "minute",
+        "second"
+      ],
+      "type": "string"
     },
     "Hover": {
       "additionalProperties": false,
@@ -1276,7 +1817,7 @@
               "items": {
                 "$ref": "#/$defs/Element"
               },
-              "maxItems": 24,
+              "maxItems": 48,
               "minItems": 1,
               "type": "array"
             },
@@ -1309,6 +1850,16 @@
               "description": "Si se puede arrastrar con el ratón.",
               "type": "boolean"
             },
+            "name": {
+              "default": null,
+              "description": "Su nombre en la lista de widgets de los ajustes, donde la persona los pone y los\nquita: «Calendario». Corto y sin repetir en el tema.",
+              "maxLength": 40,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "surface": {
               "anyOf": [
                 {
@@ -1322,6 +1873,15 @@
             "type": {
               "const": "card",
               "type": "string"
+            },
+            "visible": {
+              "default": true,
+              "description": "Con `false` empieza sin poner, y la persona puede sacarla en los ajustes.",
+              "type": "boolean"
+            },
+            "when": {
+              "$ref": "#/$defs/When",
+              "description": "Cuándo se ve. Con «music», solo mientras haya música puesta, aunque esté en pausa."
             },
             "width": {
               "format": "float",
@@ -1663,6 +2223,86 @@
       ],
       "type": "object"
     },
+    "Today": {
+      "additionalProperties": false,
+      "description": "La marca del día de hoy, detrás de su número.",
+      "properties": {
+        "color": {
+          "$ref": "#/$defs/Rgba"
+        },
+        "outline": {
+          "default": null,
+          "description": "Grosor, para que sea solo un contorno. Sin esto, va rellena.",
+          "format": "float",
+          "maximum": 20,
+          "minimum": 0.5,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "radius": {
+          "default": null,
+          "description": "Radio de las esquinas. Por defecto, un círculo.",
+          "format": "float",
+          "maximum": 150,
+          "minimum": 0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "size": {
+          "description": "Lado. No puede pisar los días de alrededor.",
+          "format": "float",
+          "maximum": 300,
+          "minimum": 8,
+          "type": "number"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rgba"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Color del número. Por defecto, el de los demás."
+        }
+      },
+      "required": [
+        "color",
+        "size"
+      ],
+      "type": "object"
+    },
+    "WaveShape": {
+      "oneOf": [
+        {
+          "const": "bars",
+          "description": "Barras que crecen desde el centro, arriba y abajo.",
+          "type": "string"
+        },
+        {
+          "const": "columns",
+          "description": "Barras que crecen desde abajo.",
+          "type": "string"
+        },
+        {
+          "const": "line",
+          "description": "Una línea continua que vibra.",
+          "type": "string"
+        }
+      ]
+    },
+    "When": {
+      "enum": [
+        "always",
+        "music"
+      ],
+      "type": "string"
+    },
     "WindowsColors": {
       "additionalProperties": false,
       "description": "Aspecto general de Windows y de las ventanas de otras apps.",
@@ -1712,7 +2352,7 @@
           "type": "null"
         }
       ],
-      "description": "Sin esta parte se ve el `wallpaper`."
+      "description": "Sin esta parte se ve el `wallpaper`, quieto."
     },
     "description": {
       "default": null,

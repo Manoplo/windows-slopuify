@@ -6,7 +6,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Rgb, Rgba};
+use super::{Rgb, Rgba, text};
 
 /// Un borde de la pantalla.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -542,6 +542,14 @@ pub enum Opens {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Card {
+    /// Su nombre en la lista de widgets de los ajustes, donde la persona los pone y los
+    /// quita: «Calendario». Corto y sin repetir en el tema.
+    #[schemars(length(min = 1, max = 40))]
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Con `false` empieza sin poner, y la persona puede sacarla en los ajustes.
+    #[serde(default = "yes")]
+    pub visible: bool,
     pub anchor: Anchor,
     /// Desplazamiento desde `anchor`. En los lados, hacia dentro de la pantalla; en el
     /// centro, hacia la derecha.
@@ -563,7 +571,10 @@ pub struct Card {
     #[schemars(range(min = 1, max = 60))]
     #[serde(default = "every")]
     pub every: u32,
-    #[schemars(length(min = 1, max = 24))]
+    /// Cuándo se ve. Con «music», solo mientras haya música puesta, aunque esté en pausa.
+    #[serde(default)]
+    pub when: When,
+    #[schemars(length(min = 1, max = 48))]
     pub content: Vec<Element>,
     #[serde(default)]
     pub enter: Option<Enter>,
@@ -571,6 +582,107 @@ pub struct Card {
 
 fn every() -> u32 {
     1
+}
+
+/// What a card is mostly about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Calendar,
+    Music,
+    System,
+    Clock,
+    Greeting,
+    Date,
+    Other,
+}
+
+impl Kind {
+    /// What a card with no name is called.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Calendar => "Calendario",
+            Self::Music => "Música",
+            Self::System => "Sistema",
+            Self::Clock => "Reloj",
+            Self::Greeting => "Saludo",
+            Self::Date => "Fecha",
+            Self::Other => "Tarjeta",
+        }
+    }
+}
+
+impl Card {
+    pub fn is_musical(&self) -> bool {
+        self.when == When::Music || self.content.iter().any(Element::is_musical)
+    }
+
+    pub fn kind(&self) -> Kind {
+        let any = |f: fn(&Element) -> bool| self.content.iter().any(f);
+        let says = |names: &[&str]| {
+            let mut all = self.content.iter();
+            all.any(|e| matches!(e, Element::Text(t) if text::mentions(&t.text, names)))
+        };
+        if any(|e| matches!(e, Element::Calendar(_))) {
+            Kind::Calendar
+        } else if self.is_musical() {
+            Kind::Music
+        } else if any(|e| matches!(e, Element::Hand(_))) || says(&["time", "hour"]) {
+            Kind::Clock
+        } else if says(&["greeting"]) {
+            Kind::Greeting
+        } else if says(&["cpu", "ram"]) {
+            Kind::System
+        } else if says(&["date", "day", "weekday", "month"]) {
+            Kind::Date
+        } else {
+            Kind::Other
+        }
+    }
+}
+
+/// A card, as the list in the settings shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Widget {
+    /// Unique in its theme: the settings remember it by this.
+    pub name: String,
+    pub kind: Kind,
+    pub on: bool,
+}
+
+/// One per card, in the order of the theme.
+pub fn widgets<'a>(cards: impl Iterator<Item = &'a Card>) -> Vec<Widget> {
+    let cards: Vec<_> = cards.collect();
+    let mut taken: Vec<&str> = cards.iter().filter_map(|c| c.name.as_deref()).collect();
+    let mut counts = std::collections::HashMap::new();
+    taken.sort_unstable();
+    let mut list = Vec::new();
+    for card in cards {
+        let kind = card.kind();
+        let name = card.name.clone().unwrap_or_else(|| {
+            let count = counts.entry(kind.label()).or_insert(0);
+            loop {
+                *count += 1;
+                let name = match *count {
+                    1 => kind.label().to_string(),
+                    n => format!("{} {n}", kind.label()),
+                };
+                if taken.binary_search(&name.as_str()).is_err() {
+                    break name;
+                }
+            }
+        });
+        let on = card.visible;
+        list.push(Widget { name, kind, on });
+    }
+    list
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum When {
+    #[default]
+    Always,
+    Music,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -596,6 +708,287 @@ pub enum Element {
     Ring(Ring),
     Line(Line),
     Panel(PanelElement),
+    Cover(CoverArt),
+    Wave(Wave),
+    Button(Button),
+    Calendar(Calendar),
+    Hand(Hand),
+    Ticks(Ticks),
+    Numerals(Numerals),
+}
+
+impl Element {
+    /// Whether it shows or controls the music.
+    pub fn is_musical(&self) -> bool {
+        match self {
+            Self::Text(t) => text::mentions_music(&t.text),
+            Self::Ring(r) => r.value == Gauge::Song,
+            Self::Line(l) => l.value == Gauge::Song,
+            Self::Cover(_) | Self::Wave(_) => true,
+            Self::Button(b) => b.action.months().is_none(),
+            Self::Panel(_)
+            | Self::Calendar(_)
+            | Self::Hand(_)
+            | Self::Ticks(_)
+            | Self::Numerals(_) => false,
+        }
+    }
+}
+
+/// Los días de un mes, en semanas. Empiezan por el día que la persona tenga en Windows. El
+/// nombre del mes va aparte, en un texto con {Month} y {year}.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Calendar {
+    /// Esquina superior izquierda.
+    #[schemars(range(min = 0, max = 2000))]
+    pub x: f32,
+    #[schemars(range(min = 0, max = 1400))]
+    pub y: f32,
+    /// Se reparte entre los siete días.
+    #[schemars(range(min = 100, max = 2000))]
+    pub width: f32,
+    /// Se reparte entre las semanas, que son cinco o seis, y la fila de `weekdays`.
+    #[schemars(range(min = 80, max = 1400))]
+    pub height: f32,
+    pub style: TextStyle,
+    /// Las iniciales de los días, encima. Sin esto, no salen.
+    #[serde(default)]
+    pub weekdays: Option<TextStyle>,
+    /// Color de sábados y domingos. Por defecto, el de los demás.
+    #[serde(default)]
+    pub weekend: Option<Rgba>,
+    /// Color de los días del mes anterior y del siguiente. Sin esto, su hueco queda vacío.
+    #[serde(default)]
+    pub outside: Option<Rgba>,
+    pub today: Today,
+}
+
+/// La marca del día de hoy, detrás de su número.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Today {
+    pub color: Rgba,
+    /// Lado. No puede pisar los días de alrededor.
+    #[schemars(range(min = 8, max = 300))]
+    pub size: f32,
+    /// Radio de las esquinas. Por defecto, un círculo.
+    #[schemars(range(min = 0, max = 150))]
+    #[serde(default)]
+    pub radius: Option<f32>,
+    /// Grosor, para que sea solo un contorno. Sin esto, va rellena.
+    #[schemars(range(min = 0.5, max = 20))]
+    #[serde(default)]
+    pub outline: Option<f32>,
+    /// Color del número. Por defecto, el de los demás.
+    #[serde(default)]
+    pub text: Option<Rgba>,
+}
+
+/// Una aguja de reloj. La esfera se dibuja aparte, con «panel», «ticks» y «numerals».
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Hand {
+    pub value: HandValue,
+    /// Centro de la esfera.
+    #[schemars(range(min = 0, max = 2000))]
+    pub x: f32,
+    #[schemars(range(min = 0, max = 1400))]
+    pub y: f32,
+    /// Del centro a la punta.
+    #[schemars(range(min = 4, max = 700))]
+    pub length: f32,
+    /// Lo que asoma por el otro lado.
+    #[schemars(range(min = 0, max = 200))]
+    #[serde(default)]
+    pub tail: f32,
+    /// Grosor en el centro.
+    #[schemars(range(min = 0.5, max = 60))]
+    pub thickness: f32,
+    /// Grosor en la punta. Por defecto, `thickness`; con menos, se afila.
+    #[schemars(range(min = 0, max = 60))]
+    #[serde(default)]
+    pub tip: Option<f32>,
+    pub color: Rgba,
+    /// Extremos redondos.
+    #[serde(default)]
+    pub round: bool,
+    /// Radio de un círculo en el centro, del mismo color.
+    #[schemars(range(min = 0, max = 100))]
+    #[serde(default)]
+    pub cap: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum HandValue {
+    Hour,
+    Minute,
+    Second,
+}
+
+/// Marcas repartidas alrededor de una esfera. Con 60 y otras 12 más largas encima, los
+/// minutos y las horas.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Ticks {
+    /// Centro de la esfera.
+    #[schemars(range(min = 0, max = 2000))]
+    pub x: f32,
+    #[schemars(range(min = 0, max = 1400))]
+    pub y: f32,
+    /// Del centro al extremo de fuera.
+    #[schemars(range(min = 6, max = 700))]
+    pub radius: f32,
+    #[schemars(range(min = 2, max = 120))]
+    pub count: u32,
+    /// Hacia dentro. Igual que `thickness` y con `round`, son puntos.
+    #[schemars(range(min = 0.5, max = 300))]
+    pub length: f32,
+    #[schemars(range(min = 0.5, max = 60))]
+    pub thickness: f32,
+    pub color: Rgba,
+    #[serde(default)]
+    pub round: bool,
+}
+
+/// Los números de una esfera, del 1 al 12.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Numerals {
+    /// Centro de la esfera.
+    #[schemars(range(min = 0, max = 2000))]
+    pub x: f32,
+    #[schemars(range(min = 0, max = 1400))]
+    pub y: f32,
+    /// Del centro de la esfera al de cada número.
+    #[schemars(range(min = 6, max = 700))]
+    pub radius: f32,
+    pub style: TextStyle,
+    /// Solo 12, 3, 6 y 9.
+    #[serde(default)]
+    pub quarters: bool,
+    /// En números romanos.
+    #[serde(default)]
+    pub roman: bool,
+}
+
+/// La portada de lo que suena, cuadrada.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CoverArt {
+    /// Esquina superior izquierda.
+    #[schemars(range(min = 0, max = 2000))]
+    pub x: f32,
+    #[schemars(range(min = 0, max = 1400))]
+    pub y: f32,
+    #[schemars(range(min = 16, max = 800))]
+    pub size: f32,
+    /// Radio de las esquinas. La mitad de `size` es un círculo.
+    #[schemars(range(min = 0, max = 400))]
+    #[serde(default)]
+    pub radius: f32,
+    /// Color del hueco si no hay portada; encima lleva una nota musical.
+    pub empty: Rgba,
+    /// Impresa en una tinta, como un grabado. Sin esto, a todo color.
+    #[serde(default)]
+    pub print: Option<Print>,
+}
+
+/// Una onda que se mueve con el sonido real del equipo. En silencio queda en reposo. Va
+/// siempre por encima del resto de la tarjeta.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Wave {
+    /// Borde izquierdo.
+    #[schemars(range(min = 0, max = 2000))]
+    pub x: f32,
+    /// Centro vertical.
+    #[schemars(range(min = 0, max = 1400))]
+    pub y: f32,
+    #[schemars(range(min = 10, max = 2000))]
+    pub width: f32,
+    /// Lo que mide con el sonido más fuerte.
+    #[schemars(range(min = 6, max = 800))]
+    pub height: f32,
+    #[serde(default)]
+    pub shape: WaveShape,
+    /// Cuántas barras, o cuántas crestas tiene la línea. Tienen que caber: el ancho
+    /// repartido entre ellas no puede ser menor que `thickness`.
+    #[schemars(range(min = 3, max = 64))]
+    pub bars: u32,
+    /// Grosor de cada barra o de la línea.
+    #[schemars(range(min = 1, max = 40))]
+    pub thickness: f32,
+    pub color: Rgba,
+    /// Extremos redondos. En reposo, cada barra es un punto.
+    #[serde(default)]
+    pub round: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum WaveShape {
+    /// Barras que crecen desde el centro, arriba y abajo.
+    #[default]
+    Bars,
+    /// Barras que crecen desde abajo.
+    Columns,
+    /// Una línea continua que vibra.
+    Line,
+}
+
+/// Un símbolo que se puede pulsar. Para darle una placa, pon un «panel» debajo.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Button {
+    pub action: Action,
+    /// Centro.
+    #[schemars(range(min = 0, max = 2000))]
+    pub x: f32,
+    #[schemars(range(min = 0, max = 1400))]
+    pub y: f32,
+    /// Alto del símbolo.
+    #[schemars(range(min = 8, max = 200))]
+    pub size: f32,
+    pub color: Rgba,
+    /// Color con el ratón encima. Por defecto, el mismo; siempre crece un poco.
+    #[serde(default)]
+    pub hover: Option<Rgba>,
+    /// Lado de la zona que se puede pulsar, centrada en el símbolo. Por defecto, `size`
+    /// más 16. Las zonas de dos botones no deben pisarse.
+    #[schemars(range(min = 16, max = 400))]
+    #[serde(default)]
+    pub area: Option<f32>,
+}
+
+impl Button {
+    pub fn side(&self) -> f32 {
+        self.area.unwrap_or(self.size + 16.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum Action {
+    /// Pone o pausa la música; el símbolo cambia solo.
+    PlayPause,
+    Next,
+    Previous,
+    /// Los meses del calendario de la tarjeta. Vuelve solo al de hoy al rato de dejarlo.
+    PreviousMonth,
+    NextMonth,
+}
+
+impl Action {
+    /// How many months it moves the calendar, if that is what it does.
+    pub fn months(self) -> Option<i32> {
+        match self {
+            Self::PreviousMonth => Some(-1),
+            Self::NextMonth => Some(1),
+            Self::PlayPause | Self::Next | Self::Previous => None,
+        }
+    }
 }
 
 /// Una superficie dentro de la tarjeta: un marco, un botón, el hueco de un medidor. Con
@@ -620,8 +1013,11 @@ pub struct PanelElement {
 #[serde(deny_unknown_fields)]
 pub struct TextElement {
     /// Una línea de texto. Entre llaves, datos vivos: {time} 09:05, {hour}, {minute},
-    /// {date} «lunes, 28 de diciembre», {greeting} «Buenos días», {cpu} y {ram} de 0 a
-    /// 100, {mood} «El equipo está tranquilo», {app} título de la ventana activa.
+    /// {date} «lunes, 28 de diciembre», {weekday}, {day}, {month} «diciembre» y {year} (los
+    /// del mes que enseñe el calendario de la tarjeta), {greeting} «Buenos días», {cpu} y {ram} de 0 a
+    /// 100, {mood} «El equipo está tranquilo», {app} título de la ventana activa. De la
+    /// música: {title}, {artist}, {album}, {elapsed} 1:07 y {length} 3:42. Con la inicial en
+    /// mayúscula, {Month}, el dato también la lleva: «Diciembre».
     #[schemars(length(min = 1, max = 200))]
     pub text: String,
     #[schemars(range(min = 0, max = 2000))]
@@ -632,6 +1028,11 @@ pub struct TextElement {
     /// Qué parte del texto queda en `x`.
     #[serde(default)]
     pub align: Align,
+    /// Ancho máximo: lo que no cabe acaba en «…». Imprescindible con {title}, {artist},
+    /// {album} y {app}, que pueden ser muy largos.
+    #[schemars(range(min = 20, max = 2000))]
+    #[serde(default, rename = "maxWidth")]
+    pub max_width: Option<f32>,
     pub style: TextStyle,
 }
 
@@ -652,6 +1053,8 @@ pub enum Gauge {
     Ram,
     /// La parte del día que ha pasado.
     Day,
+    /// La parte de la canción que ha sonado. En una «line», pulsarla salta a ese punto.
+    Song,
 }
 
 /// Medidor circular.
@@ -701,14 +1104,18 @@ pub struct Line {
 
 // ---------------------------------------------------------------- fondo
 
-/// Fondo vivo, delante del `wallpaper`. Se para con una ventana maximizada delante.
+/// Fondo vivo: un color liso o el `wallpaper`, con capas encima que pueden moverse. Se para
+/// con una ventana maximizada delante.
 ///
 /// Las posiciones son fracciones de la pantalla, de 0 a 1 desde la esquina superior
 /// izquierda; los tamaños, fracciones de su altura.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Background {
-    pub color: Rgb,
+    /// Color liso que lo cubre todo, también el `wallpaper`. Sin él, las capas van sobre la
+    /// imagen del `wallpaper`.
+    #[serde(default)]
+    pub color: Option<Rgb>,
     /// Milisegundos que tarda en aparecer.
     #[schemars(range(min = 0, max = 3000))]
     #[serde(default = "fade")]

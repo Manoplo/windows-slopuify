@@ -2,7 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     mem::ManuallyDrop,
     os::windows::ffi::OsStringExt,
     path::{Path, PathBuf},
@@ -105,6 +105,14 @@ pub enum Event {
     DockCancel,
     /// Clic en una zona que no es la balda.
     Tap(f32, f32),
+    /// The mouse is over a button of this card, measured from its window's corner.
+    CardMove(HWND, f32, f32),
+    CardLeave(HWND),
+    CardTap(HWND, f32, f32),
+    /// The song has changed, or whether it plays.
+    Media,
+    /// Time to move the sound waves.
+    Wave,
     /// Si caería en la papelera, en vez de anclarse.
     DragOver(f32, f32, bool),
     DragLeave,
@@ -191,6 +199,8 @@ pub enum Role {
     DockInput,
     /// Se puede arrastrar.
     Widget,
+    /// A card with buttons that stays put.
+    Board,
     Plain,
     /// Nunca se ve: recibe el temporizador y los avisos, y sobrevive a las escenas.
     Control,
@@ -203,6 +213,8 @@ const DISPLAY_TIMER: usize = 2;
 pub const SEARCH_TIMER: usize = 3;
 /// Mientras haya que saber si el dock tiene una ventana detrás.
 pub const BEHIND_TIMER: usize = 4;
+/// While a sound wave moves.
+pub const WAVE_TIMER: usize = 5;
 /// Aviso de Windows: el Explorador ha arrancado y hay una barra de tareas nueva.
 static SHELL_BACK: LazyLock<u32> =
     // SAFETY: texto estático.
@@ -211,10 +223,32 @@ static SHELL_BACK: LazyLock<u32> =
 pub const WM_THEMED: u32 = WM_APP + 2;
 /// Solo para pruebas: cambiar de escena sin abrir el menú.
 pub const WM_SWAP: u32 = WM_APP + 3;
+pub const WM_MEDIA: u32 = WM_APP + 7;
 
 thread_local! {
     /// Ventanas de la escena actual y si reservan hueco en la pantalla.
     static WINDOWS: RefCell<Vec<(HWND, bool)>> = const { RefCell::new(Vec::new()) };
+}
+
+thread_local! {
+    /// Where each card has something to press, in pixels from its window's corner.
+    static ZONES: RefCell<HashMap<isize, Vec<RECT>>> = RefCell::default();
+}
+
+pub fn set_zones(hwnd: HWND, zones: Vec<RECT>) {
+    ZONES.with_borrow_mut(|all| all.insert(hwnd.0 as isize, zones));
+}
+
+/// Whether there is something to press at that point of the card.
+fn pressable(hwnd: HWND, x: f32, y: f32) -> bool {
+    ZONES.with_borrow(|all| {
+        all.get(&(hwnd.0 as isize))
+            .is_some_and(|zones| zones.iter().any(|z| contains(z, x, y)))
+    })
+}
+
+pub fn contains(r: &RECT, x: f32, y: f32) -> bool {
+    (r.left as f32..r.right as f32).contains(&x) && (r.top as f32..r.bottom as f32).contains(&y)
 }
 
 /// Cierra todo lo que se ve de la escena actual.
@@ -239,6 +273,7 @@ pub fn retire_windows(keep: Option<HWND>) -> Vec<HWND> {
 pub fn destroy(windows: Vec<HWND>) {
     for hwnd in windows {
         drop::forget(hwnd);
+        ZONES.with_borrow_mut(|all| all.remove(&(hwnd.0 as isize)));
         // SAFETY: ventanas creadas en este hilo y retiradas ya de la lista.
         let _ = unsafe { DestroyWindow(hwnd) };
     }
@@ -373,19 +408,31 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     // SAFETY: hwnd es válido durante la llamada.
     unsafe {
         let role = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+        let card = role == Role::Widget as isize || role == Role::Board as isize;
         match msg {
-            WM_NCHITTEST if role == Role::Widget as isize => return LRESULT(HTCAPTION as isize),
+            WM_NCHITTEST if card => {
+                let (left, top) = corner(hwnd);
+                return LRESULT(if pressable(hwnd, x - left, y - top) {
+                    HTCLIENT as isize
+                } else if role == Role::Widget as isize {
+                    HTCAPTION as isize
+                } else {
+                    HTTRANSPARENT as isize
+                });
+            }
+            WM_SETCURSOR if card && (lp.0 & 0xFFFF) as u32 == HTCLIENT => {
+                SetCursor(LoadCursorW(None, IDC_HAND).ok());
+                return LRESULT(1);
+            }
+            WM_MOUSEMOVE if card => {
+                follow(hwnd);
+                push(Event::CardMove(hwnd, x, y));
+            }
+            WM_MOUSELEAVE if card => push(Event::CardLeave(hwnd)),
+            WM_LBUTTONUP if card => push(Event::CardTap(hwnd, x, y)),
             WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
             WM_MOUSEMOVE if role == Role::DockInput as isize => {
-                let mut track = TRACKMOUSEEVENT {
-                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                    dwFlags: TME_LEAVE,
-                    hwndTrack: hwnd,
-                    dwHoverTime: 0,
-                };
-                if !offscreen() {
-                    let _ = TrackMouseEvent(&mut track);
-                }
+                follow(hwnd);
                 let (left, top) = corner(hwnd);
                 push(Event::DockMove(x + left, y + top));
             }
@@ -447,6 +494,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             WM_TIMER if wp.0 == SEARCH_TIMER => push(Event::Search),
             WM_TIMER if wp.0 == BEHIND_TIMER => push(Event::Behind),
+            WM_TIMER if wp.0 == WAVE_TIMER => push(Event::Wave),
             WM_TIMER => push(Event::Second),
             session::WM_RELOAD => push(Event::Reload),
             // Llegan varios seguidos: se espera a que la pantalla se asiente.
@@ -455,12 +503,28 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             _ if msg == *SHELL_BACK && role == Role::Control as isize => push(Event::ShellBack),
             WM_THEMED => push(Event::Themed(wp.0)),
+            WM_MEDIA => push(Event::Media),
             session::WM_SETTINGS => push(Event::Settings),
             session::WM_BIN => push(Event::Bin),
             _ => return DefWindowProcW(hwnd, msg, wp, lp),
         }
     }
     LRESULT(0)
+}
+
+/// Asks Windows to say when the mouse leaves this window.
+fn follow(hwnd: HWND) {
+    if offscreen() {
+        return;
+    }
+    let mut track = TRACKMOUSEEVENT {
+        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    // SAFETY: `track` is complete.
+    let _ = unsafe { TrackMouseEvent(&mut track) };
 }
 
 fn corner(hwnd: HWND) -> (f32, f32) {
@@ -886,7 +950,7 @@ impl Pen<'_> {
         self.rounded(at, size, size.x.min(size.y) / 2.0)
     }
 
-    fn rounded(&self, at: Vector2, size: Vector2, radius: f32) -> Result<ID2D1Geometry> {
+    pub fn rounded(&self, at: Vector2, size: Vector2, radius: f32) -> Result<ID2D1Geometry> {
         let area = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
                 left: at.x,
@@ -1199,6 +1263,29 @@ impl Pen<'_> {
     fn brush(&self, c: Color) -> Result<ID2D1SolidColorBrush> {
         // SAFETY: el color vive durante la llamada.
         unsafe { self.dc.CreateSolidColorBrush(&color_f(c), None) }
+    }
+
+    /// As much of a text as fits in `room` pixels, ending in «…» if something is missing.
+    pub fn shorten(&self, s: &str, style: &TextStyle, room: f32) -> Result<String> {
+        if self.measure(s, style)? <= room {
+            return Ok(s.into());
+        }
+        let chars: Vec<char> = s.chars().collect();
+        let cut = |n: usize| {
+            let kept: String = chars[..n].iter().collect();
+            format!("{}…", kept.trim_end())
+        };
+        // `low` characters always fit; `high`, never.
+        let (mut low, mut high) = (0, chars.len());
+        while high - low > 1 {
+            let middle = (low + high) / 2;
+            if self.measure(&cut(middle), style)? <= room {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        Ok(cut(low))
     }
 
     /// Texto centrado en vertical sobre `at.y`. Devuelve su anchura.
@@ -1573,6 +1660,43 @@ impl Panel {
 pub fn ms(v: u64) -> TimeSpan {
     TimeSpan {
         duration: v as i64 * 10_000,
+    }
+}
+
+/// Opens an image, shrunk if it has more than it takes to fill `size`.
+pub fn photo(file: &Path, size: Vector2) -> Result<IWICBitmap> {
+    // SAFETY: llamadas estándar de WIC; los punteros de salida son locales.
+    unsafe {
+        let wic: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let decoder = wic.CreateDecoderFromFilename(
+            &HSTRING::from(file),
+            None,
+            GENERIC_READ,
+            WICDecodeMetadataCacheOnDemand,
+        )?;
+        let frame = decoder.GetFrame(0)?;
+        let (mut w, mut h) = (0, 0);
+        frame.GetSize(&mut w, &mut h)?;
+        let fill = (size.x / w.max(1) as f32).max(size.y / h.max(1) as f32);
+        let shrink = fill.min(1.0);
+        let scaler = wic.CreateBitmapScaler()?;
+        scaler.Initialize(
+            &frame,
+            ((w as f32 * shrink).round() as u32).max(1),
+            ((h as f32 * shrink).round() as u32).max(1),
+            WICBitmapInterpolationModeFant,
+        )?;
+        let converter = wic.CreateFormatConverter()?;
+        converter.Initialize(
+            &scaler,
+            &GUID_WICPixelFormat32bppPBGRA,
+            WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            WICBitmapPaletteTypeCustom,
+        )?;
+        wic.CreateBitmapFromSource(&converter, WICBitmapCacheOnLoad)
     }
 }
 

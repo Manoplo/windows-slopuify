@@ -1,5 +1,7 @@
 //! El fondo vivo. Lo mueve el compositor: nuestro proceso no trabaja.
 
+use std::path::Path;
+
 use slopuify::{
     desktop,
     theme::{Background as Spec, Cutout, Glow, Layer, Polygon, Rgba, Stroke},
@@ -29,7 +31,13 @@ pub struct Background {
 }
 
 impl Background {
-    pub fn new(ui: &Ui, screen: RECT, spec: &Spec, icons: bool) -> Result<Self> {
+    pub fn new(
+        ui: &Ui,
+        screen: RECT,
+        spec: &Spec,
+        picture: Option<&Path>,
+        icons: bool,
+    ) -> Result<Self> {
         let hwnd = create_window(Role::Plain, screen, false)?;
         let size = v2(
             (screen.right - screen.left) as f32,
@@ -42,7 +50,15 @@ impl Background {
         let target = ui.attach(hwnd, &root)?;
         ui.fade_in(&root.cast()?, 0, spec.fade.max(1) as u64)?;
         let layers = root.Children()?;
-        layers.InsertAtTop(&ui.solid(size.x, size.y, opaque(spec.color))?)?;
+        if let Some(color) = spec.color {
+            layers.InsertAtTop(&ui.solid(size.x, size.y, opaque(color))?)?;
+        } else if let Some(file) = picture {
+            // Our own copy, not Windows' wallpaper behind: this one also hides the icons.
+            let image = photo(file, size)?;
+            let canvas = ui.canvas(size.x, size.y)?;
+            ui.draw(&canvas, |pen| pen.photo(&image, v2(0.0, 0.0), size))?;
+            layers.InsertAtTop(&canvas.visual)?;
+        }
 
         let mut moving = Vec::new();
         for layer in &spec.layers {
